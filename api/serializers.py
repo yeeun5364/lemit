@@ -9,6 +9,7 @@ from api.errors import ERRORS
 from api.pagination import StrictQueryIntegerField
 from inbox.classifier import LOW_CONFIDENCE
 from inbox.classifier import MAX_LENGTH as CLASSIFY_LENGTH
+from lessons.models import LOW_REMAINING
 from ml.labels import LABELS
 
 
@@ -280,3 +281,58 @@ class SessionListQuerySerializer(serializers.Serializer):
             )
         attrs["from"], attrs["to"] = start, end
         return attrs
+
+
+ENROLLMENT_STATUS_CHOICES = [("active", "진행 중"), ("ended", "종료")]
+
+
+class EnrollmentSerializer(serializers.Serializer):
+    """레슨권과 잔여 회차 (#105). 숫자는 웹 화면과 같은 계산(Enrollment.objects.with_usage())을 쓴다.
+
+    메모는 개인정보가 들어갈 수 있는 자유 입력이라 넣지 않는다 (2026-11-30 결정).
+    """
+
+    id = serializers.IntegerField(help_text="레슨권 번호")
+    student = StudentRefSerializer(help_text="수강생")
+    title = serializers.CharField(help_text="레슨명")
+    status = serializers.ChoiceField(choices=ENROLLMENT_STATUS_CHOICES, help_text="active(진행 중)·ended(종료)")
+    status_display = serializers.CharField(source="get_status_display", help_text="상태 이름 (한국어)")
+    start_date = serializers.DateField(help_text="시작일")
+    total_count = serializers.IntegerField(help_text="총 회차")
+    used_count = serializers.IntegerField(help_text="진행(차감) 회차 = 완료(보강 포함) + 차감한 결석")
+    remaining_count = serializers.SerializerMethodField(
+        help_text="잔여 회차 (0 미만으로 내려가지 않음. 넘어 진행한 수는 overflow_count)"
+    )
+    overflow_count = serializers.IntegerField(help_text="총 회차를 넘어 진행한 회차 수. 없으면 0")
+    remaining_state = serializers.SerializerMethodField(
+        help_text=f"normal(보통)·low(잔여 {LOW_REMAINING}회 이하)·exhausted(잔여 0, 소진. 자동 종료하지 않음)"
+    )
+    scheduled_count = serializers.IntegerField(
+        help_text="예정 회차 수. remaining_count보다 크면 잔여 회차를 넘는 일정이 잡혀 있다는 뜻"
+    )
+
+    def get_remaining_count(self, obj) -> int:
+        return max(obj.remaining_count, 0)
+
+    def get_remaining_state(self, obj) -> str:
+        return obj.remaining_state or "normal"
+
+
+class EnrollmentListQuerySerializer(serializers.Serializer):
+    """레슨권 목록 조회 조건 (#105). 페이지 조건은 api.pagination.PageQuerySerializer."""
+
+    STATUS_CHOICES = [("active", "진행 중만"), ("ended", "종료만"), ("all", "전체")]
+
+    student = StrictQueryIntegerField(
+        required=False,
+        min_value=1,
+        help_text="수강생 번호. 빼면 내 수강생 전체",
+        error_messages=dict.fromkeys(("invalid", "min_value"), "student는 수강생 번호(숫자만)로 보내 주세요."),
+    )
+    status = serializers.ChoiceField(
+        choices=STATUS_CHOICES,
+        required=False,
+        default="active",
+        help_text="active(기본, 진행 중만) · ended(종료만) · all(전체)",
+        error_messages={"invalid_choice": "active, ended, all 중 하나로 보내 주세요."},
+    )
