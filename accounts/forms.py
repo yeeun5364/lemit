@@ -33,6 +33,15 @@ class LoginForm(AuthenticationForm):
         "invalid_login": "이메일 또는 비밀번호가 올바르지 않습니다.",
     }
 
+    # 기본은 체크 해제: 학원 공용 PC에서 이전 사용자의 로그인이 남지 않게 한다 (#111)
+    remember = forms.BooleanField(
+        label="로그인 상태 유지 (14일)",
+        required=False,
+        # 브라우저의 '이전 탭 복원' 기능은 세션 쿠키도 되살릴 수 있어 '닫으면 로그아웃'을 보장하지 않는다.
+        # 공용 기기에서는 직접 로그아웃하도록 안내한다 (PR #119 리뷰 P2, Django 세션 문서의 제한)
+        help_text="개인 기기에서만 체크하세요. 공용 기기에서는 사용 후 반드시 로그아웃해 주세요.",
+    )
+
     def __init__(self, request=None, *args, **kwargs):
         super().__init__(request, *args, **kwargs)
         self.fields["username"].widget = forms.EmailInput(attrs={"autocomplete": "email", "autofocus": True})
