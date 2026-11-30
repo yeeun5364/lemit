@@ -33,6 +33,13 @@ class LoginForm(AuthenticationForm):
         "invalid_login": "이메일 또는 비밀번호가 올바르지 않습니다.",
     }
 
+    # 기본은 체크 해제: 학원 공용 PC에서 이전 사용자의 로그인이 남지 않게 한다 (#111)
+    remember = forms.BooleanField(
+        label="로그인 상태 유지 (14일)",
+        required=False,
+        help_text="개인 기기에서만 체크하세요. 체크하지 않으면 브라우저를 닫을 때 로그아웃됩니다.",
+    )
+
     def __init__(self, request=None, *args, **kwargs):
         super().__init__(request, *args, **kwargs)
         self.fields["username"].widget = forms.EmailInput(attrs={"autocomplete": "email", "autofocus": True})

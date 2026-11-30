@@ -22,6 +22,12 @@ class TeacherLoginView(LoginView):
     template_name = "accounts/login.html"
     redirect_authenticated_user = True  # 로그인한 사용자는 홈으로
 
+    def form_valid(self, form):
+        response = super().form_valid(form)  # 여기서 로그인하며 세션 키를 새로 만든다
+        # 체크: SESSION_COOKIE_AGE(14일) 동안 유지. 해제: 0 = 브라우저를 닫으면 끝나는 세션 쿠키 (#111)
+        self.request.session.set_expiry(None if form.cleaned_data.get("remember") else 0)
+        return response
+
 
 @method_decorator(login_not_required, name="dispatch")
 class SignupView(FormView):

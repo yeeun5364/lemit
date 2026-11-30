@@ -129,6 +129,9 @@ STORAGES = {
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "home"
 LOGOUT_REDIRECT_URL = "login"
+# '로그인 상태 유지'를 체크했을 때의 유지 기간 (Django 기본값과 같은 14일). 체크하지 않으면 브라우저를 닫을 때 끝나는
+# 세션 쿠키를 쓴다 (accounts.views.TeacherLoginView, #111). 공용 PC에 로그인이 남지 않게 기본은 체크 해제
+SESSION_COOKIE_AGE = 14 * 24 * 60 * 60
 
 
 # 비밀번호 재설정 메일 (UC-15). 링크는 1회용이고 1시간 뒤 만료된다.
