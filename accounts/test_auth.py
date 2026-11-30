@@ -147,6 +147,9 @@ class RememberLoginTests(TestCase):
         self.assertContains(res, "로그인 상태 유지 (14일)")
         self.assertContains(res, '<input type="checkbox" name="remember"')
         self.assertNotIn("checked", res.content.decode().split('name="remember"')[1].split(">")[0])
+        # '닫으면 로그아웃'을 보장하지 않으므로(브라우저 탭 복원) 공용 기기는 직접 로그아웃 안내 (PR #119 리뷰)
+        self.assertContains(res, "공용 기기에서는 사용 후 반드시 로그아웃해 주세요.")
+        self.assertNotContains(res, "브라우저를 닫을 때 로그아웃됩니다")
 
     def test_unchecked_uses_browser_session_cookie(self):
         res = self.login()
@@ -162,6 +165,37 @@ class RememberLoginTests(TestCase):
         self.assertFalse(self.client.session.get_expire_at_browser_close())
         self.assertEqual(self.client.session.get_expiry_age(), self.FOURTEEN_DAYS)
         self.assertEqual(int(res.cookies["sessionid"]["max-age"]), self.FOURTEEN_DAYS)
+
+    def test_old_session_cookie_rejected_after_logout(self):
+        # 로그아웃하면 서버 세션이 지워져, 탭 복원 등으로 예전 쿠키를 다시 보내도 인증되지 않는다 (PR #119 리뷰 P3)
+        for extra in ({}, {"remember": "on"}):
+            with self.subTest(remember=bool(extra)):
+                self.login(**extra)
+                stale = self.client.cookies["sessionid"].value
+                self.client.post(reverse("logout"))
+                other = self.client_class()
+                other.cookies["sessionid"] = stale
+                self.assertRedirects(other.get(reverse("home")), f"{self.url}?next=/")
+
+    def test_password_change_keeps_each_policy(self):
+        # 비밀번호 변경은 세션 키를 새로 만들지만 만료 정책은 그대로 (PR #119 리뷰 P3)
+        new = "changed-pass-2026!"
+        for extra, browser_close in (({}, True), ({"remember": "on"}, False)):
+            with self.subTest(remember=bool(extra)):
+                self.login(**extra)
+                before = self.client.session.session_key
+                res = self.client.post(
+                    reverse("password_change"), {"old_password": PASSWORD, "new_password1": new, "new_password2": new}
+                )
+                self.assertRedirects(res, reverse("home"))
+                self.assertNotEqual(self.client.session.session_key, before)
+                self.assertEqual(self.client.session.get_expire_at_browser_close(), browser_close)
+                if not browser_close:
+                    self.assertEqual(self.client.session.get_expiry_age(), self.FOURTEEN_DAYS)
+                self.assertEqual(self.client.get(reverse("home")).status_code, 200)
+                self.client.post(reverse("logout"))
+                self.teacher.set_password(PASSWORD)
+                self.teacher.save()
 
     def test_logout_ends_session_either_way(self):
         for extra in ({}, {"remember": "on"}):

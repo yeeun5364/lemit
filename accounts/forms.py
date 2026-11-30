@@ -37,7 +37,9 @@ class LoginForm(AuthenticationForm):
     remember = forms.BooleanField(
         label="로그인 상태 유지 (14일)",
         required=False,
-        help_text="개인 기기에서만 체크하세요. 체크하지 않으면 브라우저를 닫을 때 로그아웃됩니다.",
+        # 브라우저의 '이전 탭 복원' 기능은 세션 쿠키도 되살릴 수 있어 '닫으면 로그아웃'을 보장하지 않는다.
+        # 공용 기기에서는 직접 로그아웃하도록 안내한다 (PR #119 리뷰 P2, Django 세션 문서의 제한)
+        help_text="개인 기기에서만 체크하세요. 공용 기기에서는 사용 후 반드시 로그아웃해 주세요.",
     )
 
     def __init__(self, request=None, *args, **kwargs):
