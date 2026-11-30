@@ -284,6 +284,11 @@ class SessionListQuerySerializer(serializers.Serializer):
 
 
 ENROLLMENT_STATUS_CHOICES = [("active", "진행 중"), ("ended", "종료")]
+REMAINING_STATE_CHOICES = [("normal", "보통"), ("low", "적음"), ("exhausted", "소진")]
+REMAINING_STATE_HELP = f"normal(보통)·low(잔여 {LOW_REMAINING}회 이하)·exhausted(잔여 0, 소진. 자동 종료하지 않음)"
+# 웹 '잔여 회차를 넘는 일정' 경고(lessons.services.save_warnings)는 예정 > 실제 잔여(초과 진행이면 음수)로 판단한다.
+# remaining_count는 0 밑으로 내리지 않으므로 실제 잔여는 remaining_count - overflow_count (PR #118 리뷰 P2)
+OVER_SCHEDULED_RULE = "scheduled_count > remaining_count - overflow_count"
 
 
 class EnrollmentSerializer(serializers.Serializer):
@@ -304,16 +309,18 @@ class EnrollmentSerializer(serializers.Serializer):
         help_text="잔여 회차 (0 미만으로 내려가지 않음. 넘어 진행한 수는 overflow_count)"
     )
     overflow_count = serializers.IntegerField(help_text="총 회차를 넘어 진행한 회차 수. 없으면 0")
-    remaining_state = serializers.SerializerMethodField(
-        help_text=f"normal(보통)·low(잔여 {LOW_REMAINING}회 이하)·exhausted(잔여 0, 소진. 자동 종료하지 않음)"
-    )
+    remaining_state = serializers.SerializerMethodField(help_text=REMAINING_STATE_HELP)
     scheduled_count = serializers.IntegerField(
-        help_text="예정 회차 수. remaining_count보다 크면 잔여 회차를 넘는 일정이 잡혀 있다는 뜻"
+        help_text=(
+            f"예정 회차 수. 웹의 '잔여 회차를 넘는 일정' 경고와 같은 기준은 {OVER_SCHEDULED_RULE} "
+            "(remaining_count - overflow_count가 실제 잔여, 초과 진행이면 음수)"
+        )
     )
 
     def get_remaining_count(self, obj) -> int:
         return max(obj.remaining_count, 0)
 
+    @extend_schema_field(serializers.ChoiceField(choices=REMAINING_STATE_CHOICES, help_text=REMAINING_STATE_HELP))
     def get_remaining_state(self, obj) -> str:
         return obj.remaining_state or "normal"
 

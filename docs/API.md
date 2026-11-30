@@ -246,7 +246,7 @@ curl -s "$LEMIT/api/v1/enrollments/?status=all" -H "Authorization: Bearer $LEMIT
 | `remaining_count` | 잔여 회차. 0 밑으로 내려가지 않습니다 |
 | `overflow_count` | 총 회차를 넘어 진행한 회차 수 (없으면 0) |
 | `remaining_state` | `normal`(보통) · `low`(잔여 2회 이하) · `exhausted`(잔여 0, 소진). 소진돼도 자동으로 종료하지 않습니다 |
-| `scheduled_count` | 예정 회차 수. `remaining_count`보다 크면 잔여 회차를 넘는 일정이 잡혀 있다는 뜻입니다(웹의 '잔여 회차를 넘는 일정' 경고와 같은 기준) |
+| `scheduled_count` | 예정 회차 수 |
 
 | 조건 (쿼리) | 뜻 |
 |---|---|
@@ -258,6 +258,7 @@ curl -s "$LEMIT/api/v1/enrollments/?status=all" -H "Authorization: Bearer $LEMIT
 - **메모는 주지 않습니다:** 레슨권 메모는 개인정보가 들어갈 수 있는 자유 입력이라 API에서 뺐습니다 (2026-11-30 결정).
 - 레슨권 상세는 종료한 레슨권도 조회됩니다. 다른 강사의 레슨권은 없는 번호와 똑같이 `404 not_found`입니다.
 - 잔여 회차가 적은 레슨권 찾기: 목록에서 `remaining_state`가 `low`·`exhausted`인 것을 고릅니다.
+- **잔여 회차를 넘는 일정** (웹의 같은 이름 경고와 같은 기준): `scheduled_count > remaining_count - overflow_count`. `remaining_count - overflow_count`가 실제 잔여(초과 진행이면 음수)입니다. `remaining_count`는 0에서 멈추므로 `scheduled_count > remaining_count`로만 비교하면, 예를 들어 총 4회·진행 5회(초과 1)·예정 0회인 레슨권을 놓칩니다(웹 기준 0 > -1 참).
 
 > **Windows에서 한글을 보낼 때:** Windows용 `curl.exe`(Git Bash 포함)는 명령줄에 쓴 한글을 UTF-8이 아닌 CP949로 보낼 수 있습니다. 그러면 `400 invalid_json`이 나거나 값이 깨집니다. 한글 본문은 UTF-8로 저장한 파일로 보내거나(`--data-binary @body.json`), 아래 PowerShell 방법을 쓰세요.
 

@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from api import scopes
+from api.serializers import OVER_SCHEDULED_RULE
 from api.test_auth import ApiTestCase, make_key
 from lessons.models import Enrollment, LessonSession
 from lessons.services import scheduled_over_remaining
@@ -34,6 +35,11 @@ DAY = datetime.date(2026, 12, 1)
 
 def detail(pk):
     return f"/api/v1/enrollments/{pk}/"
+
+
+def over_scheduled(body):
+    """docs/API.md·OpenAPI에 안내한 '잔여 회차를 넘는 일정' 판단식 (OVER_SCHEDULED_RULE)."""
+    return body["scheduled_count"] > body["remaining_count"] - body["overflow_count"]
 
 
 class EnrollmentApiTestCase(ApiTestCase):
@@ -128,6 +134,31 @@ class EnrollmentListTests(EnrollmentApiTestCase):
             self.assertEqual(body["overflow_count"], e.overflow_count)
             self.assertEqual(body["scheduled_count"], scheduled)
             self.assertEqual(body["remaining_state"], e.remaining_state or "normal")
+            self.assertEqual(over_scheduled(body), scheduled > remaining)
+
+    def test_over_scheduled_judgment_matches_web_at_boundaries(self):
+        # 웹 경고(save_warnings)는 예정 > 실제 잔여(음수 가능).
+        # 문서의 판단식이 경계에서도 같은 결론이어야 한다 (PR #118 리뷰 P2)
+        overflow = self.enrollment(self.minji, "초과 진행·예정 0", 4, DAY)
+        for i in range(5):
+            self.session(overflow, 60 + i, status="completed")
+        exact = self.enrollment(self.minji, "정확히 소진·예정 0", 4, DAY)
+        for i in range(4):
+            self.session(exact, 70 + i, status="completed")
+        exact_plus = self.enrollment(self.minji, "정확히 소진·예정 1", 4, DAY)
+        for i in range(4):
+            self.session(exact_plus, 80 + i, status="completed")
+        self.session(exact_plus, 85)
+        cases = [(overflow, True), (exact, False), (exact_plus, True), (self.piano, False), (self.theory, True)]
+        for enrollment, expected in cases:
+            with self.subTest(enrollment=enrollment.title):
+                body = self.get(detail(enrollment.pk), self.raw).json()
+                scheduled, remaining = scheduled_over_remaining(enrollment)
+                self.assertEqual(scheduled > remaining, expected)  # 웹 기준
+                self.assertEqual(over_scheduled(body), expected)  # 문서 기준
+        # remaining_count와만 비교하면 초과 진행 레슨권을 놓친다 (이 테스트가 막는 실수)
+        body = self.get(detail(overflow.pk), self.raw).json()
+        self.assertFalse(body["scheduled_count"] > body["remaining_count"])
 
     def test_status_filter(self):
         self.assertEqual(self.ids(LIST + "?status=ended"), [self.old.pk])
@@ -197,6 +228,30 @@ class EnrollmentDetailTests(EnrollmentApiTestCase):
         self.assertEqual(other["message"], missing["message"])
         self.assertNotIn("첼로", str(other))
         self.assertNotIn("타인 메모", str(other))
+
+
+class EnrollmentSchemaTests(EnrollmentApiTestCase):
+    def test_openapi_fields_and_enums(self):
+        # MCP 등 소비자가 스키마만 보고 값을 알 수 있게 응답 필드와 enum을 명시한다 (PR #118 리뷰 선택 개선)
+        response = self.client.get("/api/schema/?format=json")
+        self.assertEqual(response.status_code, 200)
+        schema = response.json()["components"]["schemas"]
+        props = schema["Enrollment"]["properties"]
+        self.assertEqual(set(props), FIELDS)
+        self.assertEqual(set(schema["Enrollment"]["required"]), FIELDS)
+
+        def enum(prop):
+            if "enum" in prop:
+                return prop["enum"]
+            ref = (prop.get("$ref") or prop["allOf"][0]["$ref"]).rsplit("/", 1)[-1]
+            return schema[ref]["enum"]
+
+        self.assertEqual(enum(props["remaining_state"]), ["normal", "low", "exhausted"])
+        self.assertEqual(enum(props["status"]), ["active", "ended"])
+        self.assertIn(OVER_SCHEDULED_RULE, props["scheduled_count"]["description"])
+        # 실제 응답 값도 enum 안에 있다
+        for e in self.results(LIST + "?status=all"):
+            self.assertIn(e["remaining_state"], ["normal", "low", "exhausted"])
 
 
 class EnrollmentAccessTests(EnrollmentApiTestCase):

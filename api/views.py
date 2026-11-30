@@ -357,7 +357,8 @@ class EnrollmentListView(ApiView, generics.ListAPIView):
             "- 진행(차감) 회차 = 완료(보강 포함) + 차감한 결석. 휴강·차감하지 않은 결석·예정은 빠집니다\n"
             "- 총 회차를 넘어 진행하면 `remaining_count`는 0, 넘은 수는 `overflow_count`. "
             "잔여가 0이 되어도 자동으로 종료하지 않습니다(`remaining_state: exhausted`)\n"
-            "- `scheduled_count`가 `remaining_count`보다 크면 잔여 회차를 넘는 일정이 잡혀 있습니다\n"
+            "- 잔여 회차를 넘는 일정(웹 경고와 같은 기준): `scheduled_count > remaining_count - overflow_count`. "
+            "`remaining_count`는 0에서 멈추므로 `remaining_count`와만 비교하면 초과 진행한 레슨권을 놓칩니다\n"
             f"- {ENROLLMENT_PRIVACY_NOTE}"
         ),
         parameters=[EnrollmentListQuerySerializer, PageQuerySerializer],
