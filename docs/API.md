@@ -14,7 +14,8 @@
 | `GET /api/v1/students/{id}/` | 수강생 한 명 | `read` | 🟡 구현·로컬 확인 (2026-11-26), 운영 배포 전 | #103 |
 | `GET /api/v1/sessions/` | 일정(회차) 목록 (수강생·기간·상태·페이지) | `read` | 🟡 구현·로컬 확인 (2026-11-26), 운영 배포 전 | #104 |
 | `GET /api/v1/sessions/{id}/` | 회차 한 건 | `read` | 🟡 구현·로컬 확인 (2026-11-26), 운영 배포 전 | #104 |
-| 잔여 회차 조회 | | `read` | ⬜ | #105 |
+| `GET /api/v1/enrollments/` | 레슨권·잔여 회차 목록 (수강생·상태·페이지) | `read` | 🟡 구현·로컬 확인 (2026-11-30), 운영 배포 전 | #105 |
+| `GET /api/v1/enrollments/{id}/` | 레슨권 한 건 | `read` | 🟡 구현·로컬 확인 (2026-11-30), 운영 배포 전 | #105 |
 | 일정 변경 | | `sessions:write` | ⬜ | #106 |
 | 메시지 발송 | | `messages:send` | ⬜ | #107 |
 
@@ -152,7 +153,7 @@ curl -s "$LEMIT/api/v1/students/12/" -H "Authorization: Bearer $LEMIT_API_KEY"
 - 틀린 조건(예: `status=deleted`, `page_size=500`)은 무시하지 않고 `400 validation_error`로 알려 줍니다. 여러 개가 틀리면 `fields`에 함께 나옵니다.
 - 다른 강사의 수강생 번호는 없는 번호와 똑같이 `404 not_found`입니다.
 - 보관한 수강생도 상세 조회는 됩니다(`is_active: false`).
-- 레슨권·잔여 회차는 잔여 회차 조회 API(#105)에서 다룹니다.
+- 레슨권·잔여 회차는 아래 '레슨권·잔여 회차 목록' API(`/api/v1/enrollments/?student=<번호>`)로 조회합니다.
 
 ### 일정 목록 `GET /api/v1/sessions/` · 회차 상세 `GET /api/v1/sessions/{id}/` (#104)
 
@@ -202,6 +203,62 @@ curl -s "$LEMIT/api/v1/sessions/?student=12&status=scheduled" -H "Authorization:
   4. `next`가 없는데도 못 찾았으면 그 기간에는 다음 수업이 없습니다. `from`을 지난 `to`의 다음 날로 옮겨 다시 조회합니다(한 번에 최대 92일). 레슨권 회차를 다 썼으면 계속 비어 있을 수 있습니다.
 - **사유는 주지 않습니다:** 휴강·결석 사유는 건강·가정사 같은 개인정보가 들어갈 수 있는 자유 입력이라 API에서 뺐습니다 (2026-11-26 결정). 장소는 일정 확인에 필요해 넣었습니다.
 - 회차 상세는 기간 제한 없이 조회됩니다. 다른 강사의 회차는 없는 번호와 똑같이 `404 not_found`입니다.
+
+### 레슨권·잔여 회차 목록 `GET /api/v1/enrollments/` · 레슨권 상세 `GET /api/v1/enrollments/{id}/` (#105)
+
+내 수강생의 레슨권과 총·진행·잔여 회차를 돌려줍니다. 숫자는 웹 화면(수강생 목록 '잔여 회차' 열, 수강생 상세 레슨권 카드)과 같은 계산입니다.
+
+```bash
+# 수강생 12의 진행 중 레슨권
+curl -s "$LEMIT/api/v1/enrollments/?student=12" -H "Authorization: Bearer $LEMIT_API_KEY"
+# 종료한 레슨권까지 전체
+curl -s "$LEMIT/api/v1/enrollments/?status=all" -H "Authorization: Bearer $LEMIT_API_KEY"
+```
+
+```json
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 30,
+      "student": {"id": 12, "name": "김민지"},
+      "title": "피아노 8회",
+      "status": "active",
+      "status_display": "진행 중",
+      "start_date": "2026-12-01",
+      "total_count": 8,
+      "used_count": 3,
+      "remaining_count": 5,
+      "overflow_count": 0,
+      "remaining_state": "normal",
+      "scheduled_count": 2
+    }
+  ]
+}
+```
+
+| 필드 | 뜻 |
+|---|---|
+| `total_count` | 총 회차 |
+| `used_count` | 진행(차감) 회차 = 완료(보강 포함) + 차감한 결석. 휴강·차감하지 않은 결석·예정은 빠집니다 |
+| `remaining_count` | 잔여 회차. 0 밑으로 내려가지 않습니다 |
+| `overflow_count` | 총 회차를 넘어 진행한 회차 수 (없으면 0) |
+| `remaining_state` | `normal`(보통) · `low`(잔여 2회 이하) · `exhausted`(잔여 0, 소진). 소진돼도 자동으로 종료하지 않습니다 |
+| `scheduled_count` | 예정 회차 수 |
+
+| 조건 (쿼리) | 뜻 |
+|---|---|
+| `status` | `active`(기본, 진행 중만) · `ended`(종료만) · `all`(전체) |
+| `student` | 수강생 번호. 내 수강생이 아니면 `404 not_found`. 보관한 수강생도 조회됩니다 |
+| `page` · `page_size` | 수강생 목록과 같음 (기본 20, 1~100, 숫자만) |
+
+- 정렬: 수강생 이름순 → 같은 수강생은 시작일 최신순
+- **메모는 주지 않습니다:** 레슨권 메모는 개인정보가 들어갈 수 있는 자유 입력이라 API에서 뺐습니다 (2026-11-30 결정).
+- 레슨권 상세는 종료한 레슨권도 조회됩니다. 다른 강사의 레슨권은 없는 번호와 똑같이 `404 not_found`입니다.
+- 잔여 회차가 적은 레슨권 찾기: 목록에서 `remaining_state`가 `low`·`exhausted`인 것을 고릅니다.
+- **잔여 회차를 넘는 일정** (웹의 같은 이름 경고와 같은 기준): `scheduled_count > remaining_count - overflow_count`. `remaining_count - overflow_count`가 실제 잔여(초과 진행이면 음수)입니다. `remaining_count`는 0에서 멈추므로 `scheduled_count > remaining_count`로만 비교하면, 예를 들어 총 4회·진행 5회(초과 1)·예정 0회인 레슨권을 놓칩니다(웹 기준 0 > -1 참).
 
 > **Windows에서 한글을 보낼 때:** Windows용 `curl.exe`(Git Bash 포함)는 명령줄에 쓴 한글을 UTF-8이 아닌 CP949로 보낼 수 있습니다. 그러면 `400 invalid_json`이 나거나 값이 깨집니다. 한글 본문은 UTF-8로 저장한 파일로 보내거나(`--data-binary @body.json`), 아래 PowerShell 방법을 쓰세요.
 

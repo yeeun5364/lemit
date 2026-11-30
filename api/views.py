@@ -13,6 +13,8 @@ import datetime
 
 from django.contrib.auth.decorators import login_not_required
 from django.db import transaction
+from django.db.models import Count, IntegerField, OuterRef, Subquery, Value
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiExample, extend_schema
@@ -32,6 +34,8 @@ from api.serializers import (
     SESSION_MAX_DAYS,
     ClassifyRequestSerializer,
     ClassifyResponseSerializer,
+    EnrollmentListQuerySerializer,
+    EnrollmentSerializer,
     MeSerializer,
     SessionListQuerySerializer,
     SessionSerializer,
@@ -39,7 +43,7 @@ from api.serializers import (
     StudentSerializer,
 )
 from inbox import classifier
-from lessons.models import LessonSession
+from lessons.models import Enrollment, LessonSession
 from students.models import Student
 
 
@@ -168,7 +172,7 @@ class StudentListView(ApiView, generics.ListAPIView):
             "- 필요 범위: `read`\n"
             "- 기본은 수강 중인 수강생만. 보관(수강 종료)한 수강생은 `status=archived` 또는 `status=all`\n"
             f"- {STUDENT_PRIVACY_NOTE}\n"
-            "- 레슨권·잔여 회차는 잔여 회차 조회 API(#105)에서 다룹니다."
+            "- 레슨권·잔여 회차는 `GET /api/v1/enrollments/?student=<번호>`로 조회합니다."
         ),
         parameters=[StudentListQuerySerializer, PageQuerySerializer],
         responses={200: StudentSerializer(many=True), **error_responses("validation_error", "not_found")},
@@ -302,6 +306,101 @@ class SessionDetailView(ApiView, generics.RetrieveAPIView):
         ),
         responses={200: SessionSerializer, **error_responses("not_found")},
         tags=["일정"],
+    )
+    def get(self, request, *args, **kwargs):
+        return super().get(request, *args, **kwargs)
+
+
+ENROLLMENT_PRIVACY_NOTE = "레슨권 메모는 개인정보가 들어갈 수 있어 API로 제공하지 않습니다."
+
+
+def _enrollment_queryset(teacher):
+    """내 수강생의 레슨권 + 차감·잔여(웹과 같은 with_usage()) + 예정 회차 수. 레슨권 수만큼 쿼리가 늘지 않는다."""
+    scheduled = (
+        LessonSession.objects.filter(enrollment=OuterRef("pk"), status=LessonSession.Status.SCHEDULED)
+        .order_by()
+        .values("enrollment")
+        .annotate(n=Count("pk"))
+        .values("n")
+    )
+    return (
+        Enrollment.objects.for_teacher(teacher)
+        .select_related("student")
+        .with_usage()
+        .annotate(scheduled_count=Coalesce(Subquery(scheduled, output_field=IntegerField()), Value(0)))
+    )
+
+
+class EnrollmentListView(ApiView, generics.ListAPIView):
+    """레슨권·잔여 회차 목록 (#105). 내 수강생의 레슨권만, 수강생 이름순 → 시작일 최신순. 종료는 기본으로 숨김."""
+
+    required_scope = scopes.READ
+    serializer_class = EnrollmentSerializer
+    pagination_class = ApiPagination
+
+    def get_queryset(self):
+        params = self.filters
+        qs = _enrollment_queryset(self.request.user)
+        if params["status"] != "all":
+            qs = qs.filter(status=params["status"])
+        if "student" in params:
+            qs = qs.filter(student_id=params["student"])
+        return qs.order_by("student__name", "student_id", "-start_date", "-id")
+
+    @extend_schema(
+        summary="레슨권·잔여 회차 목록",
+        description=(
+            "내 수강생의 레슨권과 총·진행·잔여 회차를 돌려줍니다. 숫자는 웹 화면과 같은 계산입니다.\n\n"
+            "- 필요 범위: `read`\n"
+            "- 기본은 진행 중인 레슨권만. 종료한 레슨권은 `status=ended` 또는 `status=all`\n"
+            "- `student`가 내 수강생이 아니면 `404 not_found` (보관한 수강생도 조회됨)\n"
+            "- 진행(차감) 회차 = 완료(보강 포함) + 차감한 결석. 휴강·차감하지 않은 결석·예정은 빠집니다\n"
+            "- 총 회차를 넘어 진행하면 `remaining_count`는 0, 넘은 수는 `overflow_count`. "
+            "잔여가 0이 되어도 자동으로 종료하지 않습니다(`remaining_state: exhausted`)\n"
+            "- 잔여 회차를 넘는 일정(웹 경고와 같은 기준): `scheduled_count > remaining_count - overflow_count`. "
+            "`remaining_count`는 0에서 멈추므로 `remaining_count`와만 비교하면 초과 진행한 레슨권을 놓칩니다\n"
+            f"- {ENROLLMENT_PRIVACY_NOTE}"
+        ),
+        parameters=[EnrollmentListQuerySerializer, PageQuerySerializer],
+        responses={200: EnrollmentSerializer(many=True), **error_responses("validation_error", "not_found")},
+        tags=["레슨권"],
+    )
+    def get(self, request, *args, **kwargs):
+        query = EnrollmentListQuerySerializer(data=request.query_params)
+        page = PageQuerySerializer(data=request.query_params)
+        errors = {}
+        for serializer in (query, page):
+            if not serializer.is_valid():
+                errors.update(serializer.errors)
+        if errors:
+            raise ValidationError(errors)
+        self.filters = query.validated_data
+        self.page_params = page.validated_data
+        if "student" in self.filters:
+            # 다른 강사·없는 수강생 번호는 빈 목록이 아니라 404 (일정 조회와 같은 기준)
+            get_object_or_404(Student.objects.for_teacher(request.user), pk=self.filters["student"])
+        return super().get(request, *args, **kwargs)
+
+
+class EnrollmentDetailView(ApiView, generics.RetrieveAPIView):
+    """레슨권 상세 (#105). 내 수강생의 레슨권이 아니면 없는 번호와 똑같이 404. 종료한 레슨권도 조회."""
+
+    required_scope = scopes.READ
+    serializer_class = EnrollmentSerializer
+
+    def get_object(self):
+        return get_object_or_404(_enrollment_queryset(self.request.user), pk=self.kwargs["pk"])
+
+    @extend_schema(
+        summary="레슨권 상세",
+        description=(
+            "레슨권 한 건과 잔여 회차를 돌려줍니다. 종료한 레슨권도 조회할 수 있습니다.\n\n"
+            "- 필요 범위: `read`\n"
+            "- 내 수강생의 레슨권이 아니면 없는 번호와 똑같이 `404 not_found`\n"
+            f"- {ENROLLMENT_PRIVACY_NOTE}"
+        ),
+        responses={200: EnrollmentSerializer, **error_responses("not_found")},
+        tags=["레슨권"],
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
