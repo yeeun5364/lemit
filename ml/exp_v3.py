@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import joblib
+from scipy.stats import binomtest
 from sklearn.model_selection import train_test_split
 
 from ml import artifact
@@ -31,6 +32,8 @@ HOLDOUT_PATH = ML_DIR / "data" / "holdout_v3.csv"
 AUG_PATH = ML_DIR / "data" / "aug_v3.csv"
 # 평가 세트를 고정한 뒤 적은 해시. 평가 문장을 고치면 실험을 처음부터 다시 해야 한다.
 HOLDOUT_SHA256 = "7772145a2156348f2b397d9559abcbc2adefa68a9d962db8891401d4856eb16c"
+
+SIM_SENSITIVITY = 0.4  # 민감도 분석: 보강 예문과 이 값 이상 비슷한 평가 문장을 뺀 결과도 보고
 
 V2_PARAMS = {"tfidf__analyzer": "char_wb", "tfidf__ngram_range": (1, 3), "clf__C": 10.0}
 
@@ -155,6 +158,7 @@ def main(argv=None) -> int:
 
     aug_dist = {lb: sum(1 for _, y in aug if y == lb) for lb in LABELS}
     h_dist = {lb: sum(1 for y in h_labels if y == lb) for lb in LABELS}
+
     sims = []
     aug_grams = [(t, char_ngrams(t)) for t, _ in aug]
     for t in h_texts:
@@ -187,6 +191,21 @@ def main(argv=None) -> int:
     verdict = "개선 후보" if f1_up and recall_ok else "개선 후보 아님"
     yn = {True: "예", False: "아니오"}
     p(f"\n**판정: {verdict}** (macro F1 상승 {yn[f1_up]}, 분류별 재현율 하락 없음 {yn[recall_ok]})")
+    n_flip = len(fixed) + len(broken)
+    if n_flip:
+        pval = binomtest(len(fixed), n_flip, 0.5).pvalue
+        p(f"\n- 정확한 McNemar 검정(맞게 {len(fixed)} vs 틀리게 {len(broken)}): 양측 p = {pval:.4f}")
+
+    # 민감도: 보강 예문과 글자 3-gram Jaccard 0.4 이상인 평가 문장을 뺀 결과
+    near = {t for s, t, _ in sims if s >= SIM_SENSITIVITY}
+    keep = [i for i, t in enumerate(xs) if t not in near]
+    k_x, k_y = [xs[i] for i in keep], [ys[i] for i in keep]
+    s2, s3 = evaluate(v2.pipeline, k_x, k_y), evaluate(candidate, k_x, k_y)
+    p(f"\n민감도: 보강 예문과 유사도 ≥ {SIM_SENSITIVITY}인 평가 문장 {len(near)}건을 뺀 {len(keep)}건\n")
+    p(f"- macro F1 v2 {s2['macro_f1']:.4f} → 후보 {s3['macro_f1']:.4f} ({s3['macro_f1'] - s2['macro_f1']:+.4f})")
+    p(f"- 맞힌 건수 v2 {len(keep) - len(s2['misclassified'])} → 후보 {len(keep) - len(s3['misclassified'])}")
+    for t in sorted(near):
+        p(f"- 제외: {t}")
 
     sections = (("맞게 바뀐 문장", fixed), ("틀리게 바뀐 문장", broken), ("둘 다 틀렸고 예측이 바뀐 문장", other))
     for title, items in sections:
