@@ -17,7 +17,7 @@
 - 정답은 사람이 붙입니다.
   - 모델 예측을 보지 않고 라벨링 기준([ML.md §1](ML.md#1-무엇을-하는가))에 따라 붙입니다.
   - 정답을 하나로 정할 수 없는 메시지는 이 단계에서 뺍니다.
-- 점수를 재기 전에 파일 해시를 기록해 세트를 고정합니다. 고정한 뒤에는 고치지 않습니다.
+- 점수를 재기 전에 파일 해시를 기록해 세트를 고정합니다. 고정한 뒤에는 고치지 않습니다. 판정할 때 이 해시를 `--expected-sha256`으로 넘겨 일치를 확인합니다.
 - 평가 건수는 **전체 100건 이상, 분류별 20건 이상**이어야 합니다.
 - 원문 파일은 **저장소 밖**에 둡니다. GitHub에는 해시, 건수, 지표만 올립니다.
 
@@ -73,10 +73,15 @@
    ```bash
    pip install scikit-learn==1.9.1 joblib==1.6.0 numpy==2.5.5
    python -m ml.exp_v3 --out-dir /tmp/lemit-exp-v3          # 후보 모델 만들기 (candidate_v3_exp1.joblib)
-   python -m ml.replace_check --eval <저장소 밖>/real_eval.csv --candidate /tmp/lemit-exp-v3/candidate_v3_exp1.joblib
+   python -m ml.replace_check --eval <저장소 밖>/real_eval.csv --candidate /tmp/lemit-exp-v3/candidate_v3_exp1.joblib \
+       --real --expected-sha256 <3번에서 기록한 해시>
    ```
 
    - `ml.replace_check`는 메시지 원문을 출력하지 않습니다. 표 두 개와 판정(교체 / 교체하지 않음 / 보류)만 냅니다.
+   - CSV 오류가 나도 행 번호와 오류 종류만 출력합니다. 잘못 들어간 라벨 값이나 열 이름도 출력하지 않습니다.
+   - **"교체" 판정은 실제 평가로 지정했을 때만 나옵니다.** `--real`과 `--expected-sha256`을 함께 주고, 해시가 일치하고, 파일이 저장소 밖에 있어야 합니다.
+     - `--real`인데 해시가 없거나, 해시가 다르거나, 파일이 저장소 안에 있으면 판정하지 않고 종료합니다.
+     - `--real`을 주지 않으면 결과는 항상 참고 판정(보류)입니다. 저장소의 합성 세트를 실수로 실제 평가처럼 판정하는 일을 막기 위해서입니다 (PR #121 리뷰).
    - 이 출력만 이 문서에 붙입니다.
 5. **교체할 때**
    - `ml.train`에 보강 데이터를 넣어 v3를 학습합니다.
@@ -85,5 +90,5 @@
 참고 결과를 다시 계산하는 명령입니다.
 
 ```bash
-python -m ml.replace_check --eval ml/data/holdout_v3.csv --candidate /tmp/lemit-exp-v3/candidate_v3_exp1.joblib --synthetic
+python -m ml.replace_check --eval ml/data/holdout_v3.csv --candidate /tmp/lemit-exp-v3/candidate_v3_exp1.joblib   # --real 없음 → 참고 판정
 ```
