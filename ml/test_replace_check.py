@@ -1,6 +1,8 @@
 """ml.replace_check 테스트 (PR #121 리뷰): 실제 평가로 지정해야만 '교체', 오류 출력에 원문·잘못된 값 없음."""
 
 import contextlib
+import csv
+import hashlib
 import io
 import shutil
 import tempfile
@@ -52,8 +54,21 @@ class CliTests(TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
+        self.copied = self.tmp / "copied_holdout.csv"
+        shutil.copy(HOLDOUT, self.copied)
+        # 저장소에 없는 문장으로 만든 실제 평가 대역 (합성 문장 뒤에 표시를 붙여 저장소 문장과 겹치지 않게 함)
         self.outside = self.tmp / "real_eval.csv"
-        shutil.copy(HOLDOUT, self.outside)
+        self.outside.write_text(self.rewritten(), encoding="utf-8", newline="")
+
+    @staticmethod
+    def rewritten(newline: str = "\n") -> str:
+        with open(HOLDOUT, encoding="utf-8", newline="") as f:
+            rows = [(r["text"] + " (실제 평가 대역)", r["label"]) for r in csv.DictReader(f)]
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator=newline)
+        writer.writerow(["text", "label"])
+        writer.writerows(rows)
+        return buf.getvalue()
 
     def test_repo_holdout_without_real_is_reference(self):
         code, out, _ = run(["--eval", str(HOLDOUT), "--candidate", str(V2_MODEL)])
@@ -78,6 +93,33 @@ class CliTests(TestCase):
         )
         self.assertEqual((code, out), (2, ""))
         self.assertIn("해시가 고정값과 다릅니다", err)
+        # 실제 해시는 출력하지 않는다 (복사해 다시 실행하는 것을 막음)
+        self.assertNotIn(rc.file_sha256(self.outside), err)
+
+    def test_real_rejects_copied_synthetic_set(self):
+        h = rc.file_sha256(self.copied)
+        argv = ["--eval", str(self.copied), "--candidate", str(V2_MODEL), "--real", "--expected-sha256", h]
+        code, out, err = run(argv)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("같은 문장 116건", err)
+
+    def test_real_rejects_loose_thresholds(self):
+        h = rc.file_sha256(self.outside)
+        base = ["--eval", str(self.outside), "--candidate", str(V2_MODEL), "--real", "--expected-sha256", h]
+        for extra in (["--min-total", "99"], ["--min-per-class", "1"], ["--margin", "0"]):
+            with self.subTest(extra=extra):
+                code, out, err = run(base + extra)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("문서 기준보다 느슨하게", err)
+
+    def test_hash_matches_shasum_for_crlf_file(self):
+        path = self.tmp / "crlf.csv"
+        path.write_bytes(self.rewritten("\r\n").encode("utf-8"))
+        h = hashlib.sha256(path.read_bytes()).hexdigest()  # shasum -a 256과 같은 값
+        self.assertEqual(rc.file_sha256(path), h)
+        code, out, _ = run(["--eval", str(path), "--candidate", str(V2_MODEL), "--real", "--expected-sha256", h])
+        self.assertEqual(code, 0)
+        self.assertIn("실제 평가 (해시 일치)", out)
 
     def test_real_with_matching_hash_runs(self):
         h = rc.file_sha256(self.outside)

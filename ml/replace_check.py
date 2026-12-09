@@ -17,7 +17,12 @@ CSV 오류는 행 번호와 오류 종류만 출력한다. 잘못 들어간 값�
 
 '교체' 판정은 실제 평가일 때만 나온다:
 --real과 --expected-sha256을 함께 주고, 해시가 일치하고, 파일이 저장소 밖에 있을 때.
---real인데 해시가 없거나 다르거나 파일이 저장소 안에 있으면 판정하지 않고 종료한다.
+--real인데 다음에 해당하면 판정하지 않고 종료한다.
+- 해시가 없거나 다름. 해시는 파일 바이트 그대로의 SHA-256으로, `shasum -a 256 <파일>` 값과 같다
+- 파일이 저장소 안에 있음
+- 저장소의 학습 데이터·합성 세트(messages, unseen, aug_v3, holdout_v3)와 같은 문장이 있음
+  (합성 세트를 저장소 밖으로 복사한 경우와 학습 데이터 누출을 막는다. 건수만 출력한다)
+- --min-total, --min-per-class, --margin을 문서 기준(100, 20, 2)보다 느슨하게 줌
 
 보류 조건 (하나라도 해당하면 보류)
 - 실제 평가로 지정하지 않음 (참고 판정)
@@ -27,6 +32,7 @@ CSV 오류는 행 번호와 오류 종류만 출력한다. 잘못 들어간 값�
 
 import argparse
 import csv
+import functools
 import hashlib
 import sys
 from pathlib import Path
@@ -36,12 +42,21 @@ from scipy.stats import binomtest
 
 from ml import artifact
 from ml.labels import LABELS
-from ml.train import evaluate
+from ml.train import DATA_PATH, UNSEEN_PATH, evaluate
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 SCHEDULE_LABELS = ("CANCELLATION", "MAKEUP", "RESCHEDULE")
 GENERAL_TO = ("RESCHEDULE", "MAKEUP")
 MAX_P = 0.05
+# 문서 기준 (docs/ml-v3-replacement.md). --real에서는 이보다 느슨한 값을 받지 않는다
+MIN_TOTAL, MIN_PER_CLASS, MARGIN = 100, 20, 2
+# 실제 메시지 평가 세트에 들어 있으면 안 되는 저장소의 문장 (학습 데이터·합성 세트)
+KNOWN_PATHS = (
+    DATA_PATH,
+    UNSEEN_PATH,
+    REPO_DIR / "ml" / "data" / "aug_v3.csv",
+    REPO_DIR / "ml" / "data" / "holdout_v3.csv",
+)
 
 
 class EvalError(Exception):
@@ -74,19 +89,52 @@ def read_eval(path: Path) -> tuple[list[str], list[str]]:
 
 
 def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    """파일 바이트 그대로의 SHA-256. `shasum -a 256`과 같은 값이다 (줄바꿈을 바꾸지 않음)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def check_real(path: Path, expected_sha256: str | None) -> str:
-    """실제 평가 조건 확인. 문제가 있으면 EvalError, 통과하면 파일 해시를 돌려준다."""
+def norm(text: str) -> str:
+    return " ".join(text.split())
+
+
+@functools.cache
+def known_texts() -> set[str]:
+    texts = set()
+    for path in KNOWN_PATHS:
+        with open(path, encoding="utf-8", newline="") as f:
+            texts |= {norm(r.get("text") or "") for r in csv.DictReader(f)}
+    texts.discard("")
+    return texts
+
+
+def check_real(path: Path, expected_sha256: str | None, min_total: int, min_per_class: int, margin: int) -> str:
+    """실제 평가 조건 확인 (읽기 전). 문제가 있으면 EvalError, 통과하면 파일 해시를 돌려준다."""
     if not expected_sha256:
         raise EvalError("--real에는 점수를 재기 전에 기록한 --expected-sha256이 필요합니다")
+    loose = [
+        f"{name} {value} (기준 {limit})"
+        for name, value, limit, ok in (
+            ("--min-total", min_total, MIN_TOTAL, min_total >= MIN_TOTAL),
+            ("--min-per-class", min_per_class, MIN_PER_CLASS, min_per_class >= MIN_PER_CLASS),
+            ("--margin", margin, MARGIN, margin >= MARGIN),
+        )
+        if not ok
+    ]
+    if loose:
+        raise EvalError(f"--real에서는 문서 기준보다 느슨하게 줄 수 없습니다: {', '.join(loose)}")
     if path.resolve().is_relative_to(REPO_DIR):
         raise EvalError("실제 메시지 평가 파일은 저장소 밖에 두어야 합니다")
-    actual = file_sha256(path)
-    if actual != expected_sha256.strip().lower():
-        raise EvalError(f"평가 세트 해시가 고정값과 다릅니다 (실제 {actual})")
-    return actual
+    # 실제 해시는 출력하지 않는다: 출력값을 그대로 복사해 다시 실행하면 사전 고정의 의미가 없어진다
+    if file_sha256(path) != expected_sha256.strip().lower():
+        raise EvalError("평가 세트 해시가 고정값과 다릅니다 (shasum -a 256으로 점수 전에 기록한 값인지 확인)")
+    return expected_sha256.strip().lower()
+
+
+def check_not_known(texts: list[str]) -> None:
+    """실제 평가 세트에 저장소의 학습 데이터·합성 세트 문장이 있으면 EvalError (건수만 출력)."""
+    n = sum(1 for t in texts if norm(t) in known_texts())
+    if n:
+        raise EvalError(f"저장소의 학습 데이터·합성 세트와 같은 문장 {n}건 (실제 메시지 평가 세트가 아님)")
 
 
 def counts(labels, pred) -> dict:
@@ -186,16 +234,23 @@ def main(argv=None) -> int:
     parser.add_argument("--baseline", type=Path, help="비교 기준 모델 (기본: 커밋된 v2)")
     parser.add_argument("--real", action="store_true", help="실제 메시지 평가 (없으면 참고 판정)")
     parser.add_argument("--expected-sha256", help="점수를 재기 전에 기록한 평가 파일 해시 (--real에 필수)")
-    parser.add_argument("--min-total", type=int, default=100)
-    parser.add_argument("--min-per-class", type=int, default=20)
-    parser.add_argument("--margin", type=int, default=2, help="순개선 건수가 이 값 이하이면 보류")
+    parser.add_argument("--min-total", type=int, default=MIN_TOTAL, help="--real에서는 기준보다 낮출 수 없음")
+    parser.add_argument("--min-per-class", type=int, default=MIN_PER_CLASS, help="--real에서는 기준보다 낮출 수 없음")
+    parser.add_argument(
+        "--margin", type=int, default=MARGIN, help="순개선이 이 값 이하이면 보류 (--real에서는 기준보다 낮출 수 없음)"
+    )
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
     try:
-        eval_hash = check_real(args.eval, args.expected_sha256) if args.real else file_sha256(args.eval)
+        if args.real:
+            eval_hash = check_real(args.eval, args.expected_sha256, args.min_total, args.min_per_class, args.margin)
+        else:
+            eval_hash = file_sha256(args.eval)
         texts, labels = read_eval(args.eval)
+        if args.real:
+            check_not_known(texts)
     except EvalError as e:
         print(f"오류: {args.eval.name}: {e}", file=sys.stderr)
         return 2
