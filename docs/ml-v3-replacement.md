@@ -34,6 +34,12 @@
 
 조건 2와 3은 한 건이라도 늘면 미충족입니다. 실제 세트에서 미충족이면 "교체하지 않음"으로 판정합니다.
 
+`ml.exp_v3`의 "개선 후보" 판정과 이 교체 조건은 보는 범위가 다릅니다 (PR #121 리뷰).
+
+- `ml.exp_v3`는 실험 단계의 거르기 기준입니다. 네 분류(일반 포함) 모두의 재현율이 떨어지지 않아야 "개선 후보"입니다.
+- 교체 조건 2는 휴강·보강·일정 변경 세 분류의 놓친 건수만 봅니다. 일반 문의는 조건 3에서 일정 변경·보강으로 잘못 분류한 건수로 따로 봅니다.
+- 교체 판정은 이 문서의 조건(`ml.replace_check`)만 따릅니다.
+
 ## 참고 결과: 합성 평가 세트 (교체 판단에 쓰지 않음)
 
 평가 세트는 `ml/data/holdout_v3.csv` 116건(SHA-256 `7772145a…`)입니다. v2 모델은 `014ed86cbfab`, 후보 모델은 `6b6feb431eed`입니다.
@@ -72,7 +78,7 @@
 4. **판정 실행**
 
    ```bash
-   pip install scikit-learn==1.9.1 joblib==1.6.0 numpy==2.5.5
+   pip install scikit-learn==1.9.1 joblib==1.6.0 numpy==2.5.5 scipy==1.18.1
    python -m ml.exp_v3 --out-dir /tmp/lemit-exp-v3          # 후보 모델 만들기 (candidate_v3_exp1.joblib)
    python -m ml.replace_check --eval <저장소 밖>/real_eval.csv --candidate /tmp/lemit-exp-v3/candidate_v3_exp1.joblib \
        --real --expected-sha256 <3번에서 기록한 해시>
@@ -87,6 +93,7 @@
        - 저장소의 학습 데이터·합성 세트(`messages.csv`, `unseen.csv`, `aug_v3.csv`, `holdout_v3.csv`)와 같은 문장이 있음. 합성 세트를 저장소 밖으로 복사해 실제 평가처럼 판정하는 일과 학습 데이터 누출을 막습니다. 건수만 출력합니다.
        - `--min-total`, `--min-per-class`, `--margin`을 이 문서의 기준(100, 20, 2)보다 느슨하게 줌
      - `--real`을 주지 않으면 결과는 항상 참고 판정(보류)입니다. 저장소의 합성 세트를 실수로 실제 평가처럼 판정하는 일을 막기 위해서입니다 (PR #121 리뷰).
+   - `--candidate`와 `--baseline` 모델 파일은 `joblib`(pickle)으로 불러오므로, 파일 안의 코드가 실행될 수 있습니다. 직접 학습한 모델(`ml.exp_v3` 출력이나 저장소의 v2 모델)만 넣고, 받은 파일은 넣지 않습니다.
    - 이 출력만 이 문서에 붙입니다.
 5. **교체할 때**
    - `ml.train`에 보강 데이터를 넣어 v3를 학습합니다.

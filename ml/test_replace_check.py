@@ -81,6 +81,14 @@ class CliTests(TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--expected-sha256", err)
 
+    def test_missing_eval_file(self):
+        missing = self.tmp / "missing.csv"
+        for extra in ([], ["--real", "--expected-sha256", "0" * 64]):
+            code, out, err = run(["--eval", str(missing), "--candidate", str(V2_MODEL), *extra])
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("평가 파일이 없습니다", err)
+            self.assertNotIn("Traceback", err)
+
     def test_real_rejects_file_inside_repo(self):
         h = rc.file_sha256(HOLDOUT)
         code, out, err = run(["--eval", str(HOLDOUT), "--candidate", str(V2_MODEL), "--real", "--expected-sha256", h])

@@ -244,6 +244,9 @@ def main(argv=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     try:
+        # 없는 파일도 다른 CSV 오류처럼 종료 코드 2로 끝낸다 (traceback 대신)
+        if not args.eval.is_file():
+            raise EvalError("평가 파일이 없습니다")
         if args.real:
             eval_hash = check_real(args.eval, args.expected_sha256, args.min_total, args.min_per_class, args.margin)
         else:
