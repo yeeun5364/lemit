@@ -7,12 +7,18 @@ from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_not_required
 from django.contrib.auth.views import LoginView
 from django.shortcuts import redirect, render
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.utils.decorators import method_decorator
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.generic import FormView
 
 from accounts.forms import LemitPasswordResetForm, LoginForm, SignupForm
+
+
+def _is_invite(next_url):
+    """돌아갈 주소가 QR 연결 요청 화면(S19, #84)인지. 회원가입·로그인 화면에서 수강생 안내를 보여 줄 때 쓴다 (#100)."""
+    prefix = reverse("portal:join", args=["_"]).removesuffix("_/")
+    return bool(next_url) and next_url.startswith(prefix)
 
 
 class TeacherLoginView(LoginView):
@@ -28,6 +34,12 @@ class TeacherLoginView(LoginView):
         # 세션 쿠키도 브라우저의 탭 복원 기능으로 되살아날 수 있어, 화면에서는 직접 로그아웃을 안내한다
         self.request.session.set_expiry(None if form.cleaned_data.get("remember") else 0)
         return response
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # LoginView가 사이트 밖 주소를 걸러 낸 next만 쓴다
+        context["from_invite"] = _is_invite(context.get(self.redirect_field_name))
+        return context
 
 
 @method_decorator(login_not_required, name="dispatch")
@@ -50,7 +62,8 @@ class SignupView(FormView):
         return self._next() or str(self.success_url)
 
     def get_context_data(self, **kwargs):
-        return super().get_context_data(next=self._next(), **kwargs)
+        next_url = self._next()
+        return super().get_context_data(next=next_url, from_invite=_is_invite(next_url), **kwargs)
 
     def dispatch(self, request, *args, **kwargs):
         if request.user.is_authenticated:

@@ -105,6 +105,53 @@ class JoinFlowTests(InviteTestCase):
             (invite.status, invite.requested_by.email), (StudentInvite.Status.REQUESTED, "new@example.com")
         )
 
+    def test_signup_page_guides_teacher_and_student(self):
+        """#100: 일반 회원가입 화면은 강사 가입과 수강생 QR 초대 경로를 구분해 안내한다."""
+        self.client.logout()
+        r = self.client.get(reverse("signup"))
+        self.assertContains(r, "강사·수강생 계정 만들기")
+        self.assertContains(r, 'id="guide-teacher"')
+        self.assertContains(r, 'id="guide-student"')
+        self.assertContains(r, "초대 QR")
+        for step in ("초대 QR 스캔", "가입 또는 로그인", "'연결 요청'", "강사가 승인하면"):
+            self.assertContains(r, step)
+        self.assertNotContains(r, "수강생 계정을 만들어요")
+        self.assertContains(r, f'href="{reverse("login")}"')
+
+    def test_signup_from_invite_shows_student_guide_and_login_keeps_next(self):
+        """#100: QR에서 온 가입 화면은 수강생 안내만, '로그인' 링크도 초대 화면으로 돌아오게 한다."""
+        invite = self.issue()
+        self.client.logout()
+        r = self.client.get(f"{reverse('signup')}?next={self.join_url(invite)}")
+        self.assertContains(r, "수강생 계정 만들기")
+        self.assertContains(r, "수강생 계정을 만들어요")
+        self.assertNotContains(r, 'id="guide-teacher"')
+        self.assertContains(r, f'href="{reverse("login")}?next={self.join_url(invite)}"')
+
+    def test_outside_next_shows_no_invite_guide(self):
+        self.client.logout()
+        for url in (reverse("signup"), reverse("login")):
+            r = self.client.get(f"{url}?next=https://evil.example.com/me/join/x/")
+            self.assertNotContains(r, "수강생 계정을 만들어요", msg_prefix=url)
+            self.assertNotContains(r, "수강생 계정 연결: 로그인하면", msg_prefix=url)
+            self.assertNotContains(r, "evil.example.com", msg_prefix=url)
+
+    def test_existing_account_login_returns_to_invite_and_requests(self):
+        """#100: 기존 계정은 QR → 로그인 → 같은 초대 화면으로 돌아와 연결 요청한다."""
+        invite = self.issue()
+        self.client.logout()
+        login_url = f"{reverse('login')}?next={self.join_url(invite)}"
+        r = self.client.get(login_url)
+        self.assertContains(r, "수강생 계정 연결: 로그인하면 초대 화면으로 돌아가요")
+        self.assertContains(r, f'href="{reverse("signup")}?next={self.join_url(invite)}"')
+        r = self.client.post(
+            login_url, {"username": "haneul@example.com", "password": PASSWORD, "next": self.join_url(invite)}
+        )
+        self.assertRedirects(r, self.join_url(invite))
+        self.client.post(self.join_url(invite))
+        invite.refresh_from_db()
+        self.assertEqual((invite.status, invite.requested_by), (StudentInvite.Status.REQUESTED, self.account))
+
     def test_signup_ignores_outside_next(self):
         data = {"email": "x@example.com", "name": "x", "password1": PASSWORD, "password2": PASSWORD}
         r = self.client.post(reverse("signup"), {**data, "next": "https://evil.example.com/"})
