@@ -1,9 +1,31 @@
 {% extends "base.html" %}
 {% block title %}회원가입{% endblock %}
-{% block tagline %}강사 계정 만들기{% endblock %}
+{% block tagline %}{% if from_invite %}수강생 계정 만들기{% else %}강사·수강생 계정 만들기{% endif %}{% endblock %}
 {% block auth_content %}
 <section class="card auth-card" aria-labelledby="auth-title">
   <h1 id="auth-title" class="auth-title">회원가입</h1>
+  {% if from_invite %}
+  {% comment %} QR 초대(S19)에서 온 수강생: 가입하면 초대 화면으로 돌아간다 (#100) {% endcomment %}
+  <p class="notice">{% include "ui/icon.html" with name="info" size="sm" %}<span>수강생 계정을 만들어요. 가입하면 초대 화면으로 돌아가요. 거기서 '연결 요청'을 누르고 강사가 승인하면 '내 수업'이 열려요.</span></p>
+  {% else %}
+  {% comment %} 강사·수강생 가입 경로 안내 (#100). 수강생은 강사의 초대 QR로 연결한다 (#84) {% endcomment %}
+  <div class="signup-guide">
+    <section class="signup-role" aria-labelledby="guide-teacher">
+      <h2 id="guide-teacher" class="signup-role-title">강사</h2>
+      <p>아래에서 바로 가입하세요. 가입하면 수강생·일정·메시지를 관리하는 홈으로 이동해요.</p>
+    </section>
+    <section class="signup-role" aria-labelledby="guide-student">
+      <h2 id="guide-student" class="signup-role-title">수강생</h2>
+      <p>담당 강사의 <strong>초대 QR</strong>이 필요해요. 강사에게 QR을 받아 휴대폰으로 스캔하세요.</p>
+      <ol class="signup-steps">
+        <li>강사가 보여 주는 초대 QR 스캔</li>
+        <li>가입 또는 로그인 (이미 계정이 있으면 로그인)</li>
+        <li>초대 화면에서 '연결 요청'</li>
+        <li>강사가 승인하면 '내 수업'이 열려요</li>
+      </ol>
+    </section>
+  </div>
+  {% endif %}
   <form method="post" class="form" novalidate>
     {% csrf_token %}
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
@@ -11,6 +33,6 @@
     {% for field in form %}{% include "ui/field.html" %}{% endfor %}
     <button type="submit" class="btn btn-primary btn-block">가입하기</button>
   </form>
-  <p class="auth-links">이미 계정이 있나요? <a href="{% url 'login' %}">로그인</a></p>
+  <p class="auth-links">이미 계정이 있나요? <a href="{% url 'login' %}{% if next %}?next={{ next|urlencode }}{% endif %}">로그인</a></p>
 </section>
 {% endblock %}
