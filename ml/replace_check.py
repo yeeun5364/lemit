@@ -20,7 +20,7 @@ CSV 오류는 행 번호와 오류 종류만 출력한다. 잘못 들어간 값�
 --real인데 다음에 해당하면 판정하지 않고 종료한다.
 - 해시가 없거나 다름. 해시는 파일 바이트 그대로의 SHA-256으로, `shasum -a 256 <파일>` 값과 같다
 - 파일이 저장소 안에 있음
-- 저장소의 학습 데이터·합성 세트(messages, unseen, aug_v3, holdout_v3)와 같은 문장이 있음
+- 저장소의 학습 데이터·합성 세트(messages, unseen, aug_v3, holdout_v3, aug_v3b, holdout_v3b)와 같은 문장이 있음
   (합성 세트를 저장소 밖으로 복사한 경우와 학습 데이터 누출을 막는다. 건수만 출력한다)
 - --min-total, --min-per-class, --margin을 문서 기준(100, 20, 2)보다 느슨하게 줌
 
@@ -56,6 +56,8 @@ KNOWN_PATHS = (
     UNSEEN_PATH,
     REPO_DIR / "ml" / "data" / "aug_v3.csv",
     REPO_DIR / "ml" / "data" / "holdout_v3.csv",
+    REPO_DIR / "ml" / "data" / "aug_v3b.csv",
+    REPO_DIR / "ml" / "data" / "holdout_v3b.csv",
 )
 
 
