@@ -3,13 +3,14 @@
 
 import segno
 from django.contrib import messages
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods, require_POST
 
 from accounts.permissions import get_owned_or_404
 from portal import invites
 from portal.models import StudentInvite
+from students.forms import StudentForm
 from students.models import Student
 
 
@@ -31,10 +32,60 @@ def invite_panel(request, student):
     invite = student.invites.select_related("requested_by").first()
     panel = {"invite": invite, "linked_account": student.account}
     if invite is not None and invite.is_open:
-        url = request.build_absolute_uri(reverse("portal:join", args=[invite.token]))
-        panel["join_url"] = url
-        panel["qr_svg"] = segno.make(url, error="m").svg_inline(scale=5, border=2, title="수강생 연결 QR")
+        panel.update(_qr_context(request, invite))
     return panel
+
+
+def _qr_context(request, invite):
+    url = request.build_absolute_uri(reverse("portal:join", args=[invite.token]))
+    return {
+        "join_url": url,
+        "qr_svg": segno.make(url, error="m").svg_inline(scale=5, border=2, title="수강생 연결 QR"),
+    }
+
+
+@require_POST
+def registration_issue(request):
+    try:
+        invite = invites.issue_registration(request.user)
+    except invites.InviteError as error:
+        messages.error(request, str(error))
+        return redirect("students:create")
+    return redirect("students:registration_invite", pk=invite.pk)
+
+
+@require_http_methods(["GET", "HEAD", "POST"])
+def registration_invite(request, pk):
+    invite = get_object_or_404(
+        StudentInvite.objects.select_related("requested_by"),
+        pk=pk,
+        registration_teacher=request.user,
+    )
+    if invite.student_id:
+        return redirect("students:detail", pk=invite.student_id)
+    context = {"invite": invite}
+    if invite.status == StudentInvite.Status.REQUESTED and invite.requested_by is not None:
+        data = request.POST if request.method == "POST" else None
+        form = StudentForm(data, initial={"name": invite.requested_by.name})
+        if form.is_valid():
+            try:
+                student = invites.approve_registration(invite, form.save(commit=False))
+            except invites.InviteError as error:
+                form.add_error(None, str(error))
+            else:
+                messages.success(request, f"{student.name} 수강생을 등록하고 계정을 연결했습니다.")
+                return redirect("students:detail", pk=student.pk)
+        context["form"] = form
+    elif invite.is_open:
+        context.update(_qr_context(request, invite))
+    return render(request, "students/registration_invite.html", context)
+
+
+@require_POST
+def registration_cancel(request, pk):
+    invite = get_object_or_404(StudentInvite, pk=pk, registration_teacher=request.user)
+    invites.cancel(invite)
+    return redirect("students:create")
 
 
 @require_POST

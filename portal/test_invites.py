@@ -319,3 +319,108 @@ class ApproveRaceTests(InviteTestCase):
         self.assertContains(r, "이미 다른 수강생 기록에 연결돼 있습니다")
         self.assertIsNone(Student.objects.get(pk=self.student.pk).account)
         self.assertEqual(Student.objects.filter(account=self.account).count(), 1)
+
+
+class RegistrationInviteTests(InviteTestCase):
+    def issue_registration(self):
+        self.client.force_login(self.teacher)
+        response = self.client.post(reverse("students:registration_issue"))
+        invite = StudentInvite.objects.get(registration_teacher=self.teacher)
+        url = reverse("students:registration_invite", args=[invite.pk])
+        self.assertRedirects(response, url)
+        return invite, url
+
+    def test_new_signup_can_request_and_teacher_registers_then_student_can_access(self):
+        initial_count = Student.objects.count()
+        invite, url = self.issue_registration()
+        page = self.client.get(url)
+        self.assertContains(page, "<svg")
+        self.assertContains(page, self.join_url(invite))
+        self.assertIsNone(invite.student_id)
+        self.assertEqual(Student.objects.count(), initial_count)
+
+        self.client.logout()
+        self.assertContains(self.client.get(self.join_url(invite)), "박강사")
+        response = self.client.post(
+            reverse("signup"),
+            {
+                "email": "new-qr@example.com",
+                "name": "새 수강생",
+                "password1": PASSWORD,
+                "password2": PASSWORD,
+                "next": self.join_url(invite),
+            },
+        )
+        self.assertRedirects(response, self.join_url(invite))
+        self.assertContains(self.client.post(self.join_url(invite), follow=True), "연결을 요청했어요")
+        self.assertEqual(self.client.get(reverse("portal:lessons")).status_code, 404)
+        self.assertEqual(Student.objects.count(), initial_count)
+
+        self.client.force_login(self.teacher)
+        queue = self.client.get(reverse("students:create"))
+        self.assertContains(queue, url)
+        form_page = self.client.get(url)
+        self.assertContains(form_page, "new-qr@example.com")
+        self.assertEqual(form_page.context["form"].initial["name"], "새 수강생")
+        response = self.client.post(url, {"name": "새 수강생", "phone": "010-1234-5678"})
+        invite.refresh_from_db()
+        student = invite.student
+        self.assertEqual(invite.status, StudentInvite.Status.APPROVED)
+        self.assertEqual((student.teacher, student.account), (self.teacher, invite.requested_by))
+        self.assertEqual(student.phone, "010-1234-5678")
+        destination = reverse("students:detail", args=[student.pk])
+        self.assertRedirects(response, destination)
+        self.assertRedirects(self.client.post(url, {"name": "중복 요청"}), destination)
+        self.assertEqual(Student.objects.count(), initial_count + 1)
+
+        self.client.force_login(invite.requested_by)
+        self.assertRedirects(self.client.get(self.join_url(invite)), reverse("portal:lessons"))
+
+    def test_only_issuing_teacher_can_see_request_or_register_or_cancel(self):
+        invite, url = self.issue_registration()
+        self.request_as(self.account, invite)
+        cancel = reverse("students:registration_cancel", args=[invite.pk])
+        self.client.force_login(self.other_teacher)
+        self.assertNotContains(self.client.get(reverse("students:create")), self.account.email)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url, {"name": self.account.name}).status_code, 404)
+        self.assertEqual(self.client.post(cancel).status_code, 404)
+        invite.refresh_from_db()
+        self.assertEqual(invite.status, StudentInvite.Status.REQUESTED)
+        self.assertIsNone(invite.student_id)
+
+    def test_invalid_registration_can_be_retried_or_cancelled(self):
+        invite, url = self.issue_registration()
+        self.request_as(self.account, invite)
+        self.client.force_login(self.teacher)
+        response = self.client.post(url, {"name": self.account.name, "is_minor": "on"})
+        self.assertFormError(response.context["form"], "guardian_phone", "미성년자는 보호자 연락처가 필요합니다.")
+        invite.refresh_from_db()
+        self.assertEqual(invite.status, StudentInvite.Status.REQUESTED)
+        self.assertIsNone(invite.student_id)
+
+        cancel = reverse("students:registration_cancel", args=[invite.pk])
+        self.assertRedirects(self.client.post(cancel), reverse("students:create"))
+        self.client.post(url, {"name": self.account.name})
+        invite.refresh_from_db()
+        self.assertEqual(invite.status, StudentInvite.Status.CANCELLED)
+        self.assertIsNone(invite.student_id)
+
+    def test_already_linked_account_is_refused_at_registration(self):
+        invite, url = self.issue_registration()
+        self.request_as(self.account, invite)
+        Student.objects.filter(pk=self.student.pk).update(account=self.account)
+        self.client.force_login(self.teacher)
+        response = self.client.post(url, {"name": self.account.name})
+        self.assertContains(response, "이미 다른 수강생 기록에 연결돼 있습니다")
+        invite.refresh_from_db()
+        self.assertIsNone(invite.student_id)
+        self.assertEqual(Student.objects.get(account=self.account), self.student)
+
+    def test_registration_issuer_cannot_use_own_qr_before_adding_students(self):
+        self.teacher.students.all().delete()
+        invite, _ = self.issue_registration()
+        response = self.client.post(self.join_url(invite), follow=True)
+        self.assertContains(response, "강사 계정은 수강생 계정으로 연결할 수 없습니다")
+        invite.refresh_from_db()
+        self.assertEqual(invite.status, StudentInvite.Status.ISSUED)

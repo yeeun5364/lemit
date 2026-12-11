@@ -9,6 +9,7 @@ import datetime
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from lessons.services import lock_student
@@ -20,11 +21,19 @@ class InviteError(Exception):
     """화면에 그대로 보여 줄 거부 사유."""
 
 
-def account_refusal(user):
+def registration_queue(teacher):
+    """강사가 다시 열 수 있는 QR과 아직 처리하지 않은 요청."""
+    return StudentInvite.objects.filter(registration_teacher=teacher).filter(
+        Q(status=StudentInvite.Status.ISSUED, expires_at__gte=timezone.now())
+        | Q(status=StudentInvite.Status.REQUESTED, requested_by__isnull=False)
+    )
+
+
+def account_refusal(user, *, teacher_id):
     """이 계정을 수강생 계정으로 연결할 수 없는 이유. 연결할 수 있으면 None."""
     if user.is_staff or user.is_superuser:
         return "관리자 계정은 수강생 계정으로 연결할 수 없습니다."
-    if user.students.exists():
+    if user.pk == teacher_id or user.students.exists() or registration_queue(user).exists():
         return "수강생을 관리하는 강사 계정은 수강생 계정으로 연결할 수 없습니다. 다른 계정으로 로그인하세요."
     if Student.objects.filter(account=user).exists():
         return "이 계정은 이미 다른 수강생 기록에 연결돼 있습니다."
@@ -50,25 +59,39 @@ def issue(student):
         if locked.account_id:
             raise InviteError("이미 수강생 계정이 연결돼 있습니다. 다른 계정으로 바꾸려면 먼저 연결을 해제하세요.")
         _close_pending(locked)
-        expires = timezone.now() + datetime.timedelta(minutes=INVITE_TTL_MINUTES)
-        return StudentInvite.objects.create(student=locked, expires_at=expires)
+        return _new_invite(student=locked)
+
+
+def _new_invite(**target):
+    expires = timezone.now() + datetime.timedelta(minutes=INVITE_TTL_MINUTES)
+    return StudentInvite.objects.create(expires_at=expires, **target)
+
+
+def issue_registration(teacher):
+    """수강생 기록을 만들지 않고 등록용 QR을 발급한다."""
+    with transaction.atomic():
+        get_user_model().objects.select_for_update().get(pk=teacher.pk)
+        if Student.objects.filter(account=teacher).exists():
+            raise InviteError("수강생 계정은 등록 초대를 만들 수 없습니다.")
+        return _new_invite(registration_teacher=teacher)
 
 
 def request_link(token, user):
     """수강생 계정이 초대(QR)로 연결을 요청한다. 같은 계정이 다시 요청하면 그대로 둔다."""
     with transaction.atomic():
-        invite = (
-            StudentInvite.objects.select_for_update().select_related("student__teacher").filter(token=token).first()
-        )
+        # 기존 기록용 초대는 승인·보관과 같은 순서로 수강생 행을 먼저 잠근다.
+        student = Student.objects.select_for_update(of=("self",)).filter(invites__token=token).first()
+        invite = StudentInvite.objects.select_for_update().filter(token=token).first()
         if invite is None:
             raise InviteError("올바르지 않은 초대입니다. 강사에게 QR을 다시 받아 주세요.")
         if invite.status == StudentInvite.Status.REQUESTED and invite.requested_by_id == user.pk:
             return invite
         if not invite.is_open:
             raise InviteError("만료됐거나 이미 사용된 초대입니다. 강사에게 새 QR을 받아 주세요.")
-        if not invite.student.is_active or invite.student.account_id:
+        if student is not None and (not student.is_active or student.account_id):
             raise InviteError("이 초대로는 더 이상 연결할 수 없습니다. 강사에게 새 QR을 받아 주세요.")
-        refusal = account_refusal(user)
+        teacher_id = invite.registration_teacher_id or student.teacher_id
+        refusal = account_refusal(user, teacher_id=teacher_id)
         if refusal:
             raise InviteError(refusal)
         invite.status = StudentInvite.Status.REQUESTED
@@ -94,22 +117,54 @@ def approve(invite):
             raise InviteError("이미 수강생 계정이 연결돼 있습니다.")
         # 같은 계정을 두 수강생 기록에 동시에 승인하는 경우를 직렬화한다 (PR #94 리뷰 P2): 서로 다른 수강생 행을
         # 잠그므로 그것만으로는 막히지 않는다. 요청 계정 행을 잠근 뒤 '이미 연결됨'을 다시 확인한다
-        get_user_model().objects.select_for_update().get(pk=current.requested_by_id)
-        refusal = account_refusal(current.requested_by)
-        if refusal:
-            raise InviteError(refusal)
-        student.account = current.requested_by
+        student.account = _account_for_approval(current, teacher_id=student.teacher_id)
         try:
             with transaction.atomic():  # 혹시 남은 경합도 DB UNIQUE 충돌을 500이 아닌 연결 오류로
                 student.save(update_fields=["account", "updated_at"])
         except IntegrityError:
             raise InviteError("이 계정은 이미 다른 수강생 기록에 연결돼 있습니다.") from None
-        now = timezone.now()
-        current.status = StudentInvite.Status.APPROVED
-        current.decided_at = now
-        current.save(update_fields=["status", "decided_at"])
+        _mark_approved(current)
         _close_pending(student, keep=current)
         return current
+
+
+def _account_for_approval(invite, *, teacher_id):
+    account = get_user_model().objects.select_for_update().get(pk=invite.requested_by_id)
+    refusal = account_refusal(account, teacher_id=teacher_id)
+    if refusal:
+        raise InviteError(refusal)
+    return account
+
+
+def _mark_approved(invite, *fields):
+    invite.status = StudentInvite.Status.APPROVED
+    invite.decided_at = timezone.now()
+    invite.save(update_fields=["status", "decided_at", *fields])
+
+
+def approve_registration(invite, student):
+    """검증된 폼의 수강생 정보를 요청 계정과 함께 저장하고 초대를 닫는다."""
+    with transaction.atomic():
+        current = StudentInvite.objects.select_for_update().get(pk=invite.pk)
+        if (
+            current.status != StudentInvite.Status.REQUESTED
+            or not current.requested_by_id
+            or not current.registration_teacher_id
+            or current.student_id
+        ):
+            raise InviteError("등록할 요청이 없습니다. 화면을 다시 확인하세요.")
+        student.teacher_id = current.registration_teacher_id
+        student.account = _account_for_approval(current, teacher_id=student.teacher_id)
+        try:
+            with transaction.atomic():
+                student.save()
+        except IntegrityError:
+            if Student.objects.filter(account=student.account).exists():
+                raise InviteError("이 계정은 이미 다른 수강생 기록에 연결돼 있습니다.") from None
+            raise
+        current.student = student
+        _mark_approved(current, "student")
+        return student
 
 
 def cancel(invite):

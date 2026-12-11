@@ -1,0 +1,32 @@
+<div class="card form-card">
+  <form method="post" class="form" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="errorlist nonfield" role="alert">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+    {% for field in form %}
+    {% if field.name == 'guardian_phone' %}
+    {% include "ui/field.html" with extra_class="guardian-field" note="미성년자 필수" %}
+    {% elif field.name == 'guardian_name' %}
+    {% include "ui/field.html" with extra_class="guardian-field" %}
+    {% else %}
+    {% include "ui/field.html" %}
+    {% endif %}
+    {% endfor %}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">{{ submit_label|default:"저장" }}</button>
+      <a class="btn btn-ghost" href="{{ cancel_url }}">취소</a>
+    </div>
+  </form>
+</div>
+
+<script>
+  // 미성년자를 체크했을 때만 보호자 입력란을 보여준다. JS가 꺼져 있으면 항상 보이고, 서버 검증은 그대로 동작한다.
+  (function () {
+    var minor = document.getElementById("id_is_minor");
+    if (!minor) return;
+    function sync() {
+      document.querySelectorAll(".guardian-field").forEach(function (el) { el.hidden = !minor.checked; });
+    }
+    minor.addEventListener("change", sync);
+    sync();
+  })();
+</script>
