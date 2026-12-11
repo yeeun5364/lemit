@@ -1,12 +1,16 @@
 """#84 일회용 QR로 수강생 초대·연결: 발급·재발급·취소, 스캔 → 로그인/가입 → 연결 요청, 강사 승인·거절, 연결 해제."""
 
 import datetime
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.db import connection, connections, transaction
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from portal import invites
 from portal.models import StudentInvite
 from students.models import Student
 
@@ -301,7 +305,9 @@ class ApproveRaceTests(InviteTestCase):
         self.approve(first)
         self.client.force_login(self.teacher)
         r = self.client.post(reverse("students:invite_approve", args=[other.pk, second.pk]), follow=True)
-        self.assertContains(r, "이미 다른 수강생 기록에 연결돼 있습니다")
+        self.assertContains(r, "승인할 요청이 없습니다")
+        second.refresh_from_db()
+        self.assertEqual(second.status, StudentInvite.Status.CANCELLED)
         self.assertEqual(Student.objects.filter(account=self.account).count(), 1)
 
     def test_unique_conflict_becomes_link_error_not_500(self):
@@ -424,3 +430,118 @@ class RegistrationInviteTests(InviteTestCase):
         self.assertContains(response, "강사 계정은 수강생 계정으로 연결할 수 없습니다")
         invite.refresh_from_db()
         self.assertEqual(invite.status, StudentInvite.Status.ISSUED)
+
+    def test_reissue_closes_unscanned_qr_and_preserves_requested_invite(self):
+        requested, _ = self.issue_registration()
+        self.request_as(self.account, requested)
+        self.client.force_login(self.teacher)
+        url = reverse("students:registration_issue")
+        self.client.post(url)
+        previous = StudentInvite.objects.filter(registration_teacher=self.teacher).latest("id")
+        self.client.post(url)
+        newest = StudentInvite.objects.filter(registration_teacher=self.teacher).latest("id")
+        previous.refresh_from_db()
+        requested.refresh_from_db()
+        self.assertEqual(previous.status, StudentInvite.Status.CANCELLED)
+        self.assertEqual(requested.status, StudentInvite.Status.REQUESTED)
+        self.assertTrue(newest.is_open)
+
+    def test_registration_approval_closes_other_registration_and_existing_record_requests(self):
+        current, url = self.issue_registration()
+        other = invites.issue_registration(self.other_teacher)
+        legacy = invites.issue(self.student)
+        for invite in (current, other, legacy):
+            self.request_as(self.account, invite)
+        self.client.force_login(self.teacher)
+        self.client.post(url, {"name": self.account.name})
+
+        current.refresh_from_db()
+        self.assertEqual(current.status, StudentInvite.Status.APPROVED)
+        for invite in (other, legacy):
+            invite.refresh_from_db()
+            self.assertEqual(invite.status, StudentInvite.Status.CANCELLED)
+        self.client.force_login(self.other_teacher)
+        self.assertNotContains(self.client.get(reverse("students:create")), self.account.email)
+
+
+class RegistrationConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.teacher = User.objects.create_user(email="teacher@example.com", name="QR 강사")
+        self.other_teacher = User.objects.create_user(email="other@example.com", name="다른 강사")
+        self.account = User.objects.create_user(email="student@example.com", name="수강생")
+        self.invite = invites.issue_registration(self.teacher)
+        self.invite = invites.request_link(self.invite.token, self.account)
+
+    def test_registration_rechecks_teacher_after_waiting_for_account_lock(self):
+        attempting_lock = Event()
+
+        def observe_lock(execute, sql, params, many, context):
+            if "FOR UPDATE" in sql and "accounts_user" in sql:
+                attempting_lock.set()
+            return execute(sql, params, many, context)
+
+        def register():
+            try:
+                with connection.execute_wrapper(observe_lock):
+                    return invites.approve_registration(self.invite, Student(name=self.account.name))
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                User.objects.select_for_update().get(pk=self.teacher.pk)
+                future = pool.submit(register)
+                if not attempting_lock.wait(timeout=15):
+                    future.result(timeout=1)
+                    self.fail("등록 요청이 계정 잠금을 시도하지 않았습니다.")
+                Student.objects.create(teacher=self.other_teacher, account=self.teacher, name=self.teacher.name)
+            with self.assertRaisesMessage(invites.InviteError, "수강생 계정은 등록·연결 요청을 승인할 수 없습니다"):
+                future.result(timeout=15)
+        self.assertFalse(Student.objects.filter(teacher=self.teacher).exists())
+        self.invite.refresh_from_db()
+        self.assertEqual(self.invite.status, StudentInvite.Status.REQUESTED)
+
+    def test_simultaneous_duplicate_registration_returns_same_student(self):
+        start = Barrier(2)
+
+        def register():
+            try:
+                start.wait(timeout=15)
+                student = invites.approve_registration(self.invite, Student(name=self.account.name))
+                return student.pk
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submissions = [pool.submit(register) for _ in range(2)]
+            first, second = (future.result(timeout=20) for future in submissions)
+        self.assertEqual(first, second)
+        self.assertEqual(Student.objects.filter(account=self.account).count(), 1)
+
+    def test_legacy_and_registration_approval_cancel_loser_without_deadlocking(self):
+        existing = Student.objects.create(teacher=self.other_teacher, name=self.account.name)
+        legacy = invites.issue(existing)
+        legacy = invites.request_link(legacy.token, self.account)
+        start = Barrier(2)
+
+        def approve(operation, *args):
+            try:
+                start.wait(timeout=15)
+                operation(*args)
+                return True
+            except invites.InviteError:
+                return False
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(approve, invites.approve, legacy)
+            second = pool.submit(approve, invites.approve_registration, self.invite, Student(name=self.account.name))
+            self.assertNotEqual(first.result(timeout=20), second.result(timeout=20))
+        self.invite.refresh_from_db()
+        legacy.refresh_from_db()
+        self.assertCountEqual(
+            [self.invite.status, legacy.status],
+            [StudentInvite.Status.APPROVED, StudentInvite.Status.CANCELLED],
+        )
+        self.assertEqual(Student.objects.filter(account=self.account).count(), 1)
