@@ -1,8 +1,8 @@
 """수강생 초대·연결 규칙 (#84). 화면(뷰)은 이 함수만 부르고, 거부 사유는 InviteError 문장으로 보여 준다.
 
-동시 요청 규칙: 연결을 바꾸는 쓰기(발급·승인·연결 해제)는 수강생 행을 먼저 잠그고(lessons.services.lock_student),
-초대 행도 잠근 뒤 최신 상태로 다시 확인한다. 연결은 Student.account(OneToOne, DB UNIQUE)에만 저장하므로
-같은 요청을 두 번 승인하거나 여러 초대를 동시에 승인해도 연결은 하나만 생긴다.
+동시 요청 규칙: 기존 수강생 행이 필요하면 먼저 잠근다. 계정을 잠그는 작업은 그다음 계정 행을 PK 순으로
+잠그고, 마지막에 초대 행을 잠근다. 승인으로 같은 계정의 다른 초대를 취소하므로 초대 행을 잠근 채 계정 행을
+기다리지 않는다. 연결은 Student.account(OneToOne, DB UNIQUE)에만 저장한다.
 """
 
 import datetime
@@ -47,6 +47,10 @@ def _close_pending(student, *, keep=None):
     )
     if keep is not None:
         qs = qs.exclude(pk=keep.pk)
+    return _cancel_invites(qs)
+
+
+def _cancel_invites(qs):
     return qs.update(status=StudentInvite.Status.CANCELLED, decided_at=timezone.now())
 
 
@@ -73,6 +77,7 @@ def issue_registration(teacher):
         get_user_model().objects.select_for_update().get(pk=teacher.pk)
         if Student.objects.filter(account=teacher).exists():
             raise InviteError("수강생 계정은 등록 초대를 만들 수 없습니다.")
+        _cancel_invites(StudentInvite.objects.filter(registration_teacher=teacher, status=StudentInvite.Status.ISSUED))
         return _new_invite(registration_teacher=teacher)
 
 
@@ -81,6 +86,8 @@ def request_link(token, user):
     with transaction.atomic():
         # 기존 기록용 초대는 승인·보관과 같은 순서로 수강생 행을 먼저 잠근다.
         student = Student.objects.select_for_update(of=("self",)).filter(invites__token=token).first()
+        # 승인과 같은 계정 잠금을 써서 승인 직후 새 대기 요청이 남지 않게 한다.
+        account = get_user_model().objects.select_for_update().get(pk=user.pk)
         invite = StudentInvite.objects.select_for_update().filter(token=token).first()
         if invite is None:
             raise InviteError("올바르지 않은 초대입니다. 강사에게 QR을 다시 받아 주세요.")
@@ -91,7 +98,7 @@ def request_link(token, user):
         if student is not None and (not student.is_active or student.account_id):
             raise InviteError("이 초대로는 더 이상 연결할 수 없습니다. 강사에게 새 QR을 받아 주세요.")
         teacher_id = invite.registration_teacher_id or student.teacher_id
-        refusal = account_refusal(user, teacher_id=teacher_id)
+        refusal = account_refusal(account, teacher_id=teacher_id)
         if refusal:
             raise InviteError(refusal)
         invite.status = StudentInvite.Status.REQUESTED
@@ -105,8 +112,9 @@ def approve(invite):
     """강사가 요청 계정을 확인하고 승인한다. 수강생 기록에 계정을 연결하고 다른 대기 초대는 취소."""
     with transaction.atomic():
         student = lock_student(invite.student_id)
-        current = StudentInvite.objects.select_for_update(of=("self",)).select_related("requested_by").get(pk=invite.pk)
-        if current.status != StudentInvite.Status.REQUESTED or current.requested_by is None:
+        account = _lock_approval_accounts(student.teacher_id, invite.requested_by_id)
+        current = StudentInvite.objects.select_for_update().get(pk=invite.pk)
+        if current.status != StudentInvite.Status.REQUESTED or account is None or current.requested_by_id != account.pk:
             raise InviteError("승인할 요청이 없습니다. 화면을 다시 확인하세요.")
         # 요청 뒤에 보관된 기록에는 새 계정을 연결하지 않는다 (PR #94 리뷰 P2: 보관 기록의 과거 수업·대화 노출 방지)
         if not student.is_active:
@@ -115,9 +123,8 @@ def approve(invite):
             )
         if student.account_id:
             raise InviteError("이미 수강생 계정이 연결돼 있습니다.")
-        # 같은 계정을 두 수강생 기록에 동시에 승인하는 경우를 직렬화한다 (PR #94 리뷰 P2): 서로 다른 수강생 행을
-        # 잠그므로 그것만으로는 막히지 않는다. 요청 계정 행을 잠근 뒤 '이미 연결됨'을 다시 확인한다
-        student.account = _account_for_approval(current, teacher_id=student.teacher_id)
+        _check_approval_accounts(account, teacher_id=student.teacher_id)
+        student.account = account
         try:
             with transaction.atomic():  # 혹시 남은 경합도 DB UNIQUE 충돌을 500이 아닌 연결 오류로
                 student.save(update_fields=["account", "updated_at"])
@@ -128,33 +135,49 @@ def approve(invite):
         return current
 
 
-def _account_for_approval(invite, *, teacher_id):
-    account = get_user_model().objects.select_for_update().get(pk=invite.requested_by_id)
+def _lock_approval_accounts(teacher_id, account_id):
+    accounts = get_user_model().objects.select_for_update().filter(pk__in=(teacher_id, account_id)).order_by("pk")
+    return {account.pk: account for account in accounts}.get(account_id)
+
+
+def _check_approval_accounts(account, *, teacher_id):
+    if Student.objects.filter(account_id=teacher_id).exists():
+        raise InviteError("수강생 계정은 등록·연결 요청을 승인할 수 없습니다.")
     refusal = account_refusal(account, teacher_id=teacher_id)
     if refusal:
         raise InviteError(refusal)
-    return account
 
 
 def _mark_approved(invite, *fields):
     invite.status = StudentInvite.Status.APPROVED
     invite.decided_at = timezone.now()
     invite.save(update_fields=["status", "decided_at", *fields])
+    _cancel_invites(
+        StudentInvite.objects.filter(
+            requested_by_id=invite.requested_by_id,
+            status=StudentInvite.Status.REQUESTED,
+        ).exclude(pk=invite.pk)
+    )
 
 
 def approve_registration(invite, student):
     """검증된 폼의 수강생 정보를 요청 계정과 함께 저장하고 초대를 닫는다."""
     with transaction.atomic():
+        account = _lock_approval_accounts(invite.registration_teacher_id, invite.requested_by_id)
         current = StudentInvite.objects.select_for_update().get(pk=invite.pk)
+        if current.status == StudentInvite.Status.APPROVED and current.registration_teacher_id and current.student_id:
+            return current.student
         if (
             current.status != StudentInvite.Status.REQUESTED
-            or not current.requested_by_id
+            or account is None
+            or current.requested_by_id != account.pk
             or not current.registration_teacher_id
             or current.student_id
         ):
             raise InviteError("등록할 요청이 없습니다. 화면을 다시 확인하세요.")
         student.teacher_id = current.registration_teacher_id
-        student.account = _account_for_approval(current, teacher_id=student.teacher_id)
+        _check_approval_accounts(account, teacher_id=student.teacher_id)
+        student.account = account
         try:
             with transaction.atomic():
                 student.save()
