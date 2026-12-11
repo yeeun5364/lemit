@@ -12,6 +12,7 @@ from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, DetailView, ListView, UpdateView
 
 from accounts.permissions import TeacherScopedQuerysetMixin, get_owned_or_404
+from portal.invites import registration_queue
 from students.forms import StudentForm
 from students.models import Student
 
@@ -80,6 +81,11 @@ class StudentCreateView(CreateView):
     model = Student
     form_class = StudentForm
     template_name = "students/student_form.html"
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            registration_invites=registration_queue(self.request.user).select_related("requested_by"), **kwargs
+        )
 
     def form_valid(self, form):
         form.instance.teacher = self.request.user

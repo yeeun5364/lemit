@@ -1,5 +1,5 @@
-"""수강생 초대 (#84): 강사가 수강생 기록마다 짧게 유효한 일회용 QR을 만들고, 수강생 계정이 연결을 요청하면
-강사가 그 계정을 확인한 뒤 승인한다. 승인하면 Student.account가 채워진다(연결은 수강생 기록에만 저장).
+"""수강생 초대: 기존 수강생 기록에 계정을 연결(#84)하거나 등록용 QR을 먼저 발급한다(#123).
+등록용 초대는 승인할 때 수강생 기록을 만들고, 두 경로 모두 연결은 Student.account에 저장한다.
 
 상태: issued(발급, 스캔 대기) → requested(연결 요청됨, 강사 확인 대기) → approved(연결됨)
       issued·requested → cancelled(강사가 취소·거절, 또는 재발급으로 대체)
@@ -27,7 +27,20 @@ class StudentInvite(models.Model):
         CANCELLED = "cancelled", "취소"
 
     student = models.ForeignKey(
-        "students.Student", verbose_name="수강생", on_delete=models.CASCADE, related_name="invites"
+        "students.Student",
+        verbose_name="수강생",
+        on_delete=models.CASCADE,
+        related_name="invites",
+        null=True,
+        blank=True,
+    )
+    registration_teacher = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="등록 초대 강사",
+        on_delete=models.CASCADE,
+        related_name="registration_invites",
+        null=True,
+        blank=True,
     )
     token = models.CharField("토큰", max_length=64, unique=True, default=new_token)
     status = models.CharField("상태", max_length=10, choices=Status.choices, default=Status.ISSUED)
@@ -50,8 +63,19 @@ class StudentInvite(models.Model):
         ordering = ["-created_at", "-id"]
         indexes = [models.Index(fields=["student", "-created_at"], name="invite_student_recent")]
 
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(student__isnull=False) | models.Q(registration_teacher__isnull=False),
+                name="student_invite_has_target",
+            ),
+        ]
+
     def __str__(self):
-        return f"{self.student} · {self.get_status_display()}"
+        return f"{self.student or self.registration_teacher} · {self.get_status_display()}"
+
+    @property
+    def teacher(self):
+        return self.registration_teacher if self.registration_teacher_id else self.student.teacher
 
     @property
     def is_expired(self):

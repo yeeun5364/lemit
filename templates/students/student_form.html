@@ -4,36 +4,31 @@
 {% block page_title %}{% if object %}수강생 수정{% else %}수강생 추가{% endif %}{% endblock %}
 {% block page_desc %}<p class="page-desc"><span class="req" aria-hidden="true">*</span> 표시는 필수 항목입니다. 개인정보는 수업에 필요한 만큼만 받아요.</p>{% endblock %}
 {% block content %}
-<div class="card form-card">
-  <form method="post" class="form" novalidate>
-    {% csrf_token %}
-    {% if form.non_field_errors %}<div class="errorlist nonfield" role="alert">{{ form.non_field_errors|join:" " }}</div>{% endif %}
-    {% for field in form %}
-    {% if field.name == 'guardian_phone' %}
-    {% include "ui/field.html" with extra_class="guardian-field" note="미성년자 필수" %}
-    {% elif field.name == 'guardian_name' %}
-    {% include "ui/field.html" with extra_class="guardian-field" %}
-    {% else %}
-    {% include "ui/field.html" %}
+{% if object %}
+  {% url 'students:detail' object.pk as cancel_url %}
+{% else %}
+  {% url 'students:list' as cancel_url %}
+  <section class="card form-card" aria-labelledby="qr-registration">
+    <h2 id="qr-registration">QR로 등록</h2>
+    <p>수강생이 QR을 스캔하고 연결을 요청하면 정보를 입력해 등록할 수 있어요.</p>
+    <form method="post" action="{% url 'students:registration_issue' %}" data-once>
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary">등록용 QR 발급</button>
+    </form>
+    {% if registration_invites %}
+    <ul>
+      {% for invite in registration_invites %}
+      <li>
+        <a href="{% url 'students:registration_invite' invite.pk %}">
+          {% if invite.requested_by %}등록 요청 · {{ invite.requested_by.name }} ({{ invite.requested_by.email }})
+          {% else %}스캔 대기 · {{ invite.created_at|date:"m/d H:i" }} 발급{% endif %}
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
     {% endif %}
-    {% endfor %}
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">저장</button>
-      <a class="btn btn-ghost" href="{% if object %}{% url 'students:detail' object.pk %}{% else %}{% url 'students:list' %}{% endif %}">취소</a>
-    </div>
-  </form>
-</div>
-
-<script>
-  // 미성년자를 체크했을 때만 보호자 입력란을 보여준다. JS가 꺼져 있으면 항상 보이고, 서버 검증은 그대로 동작한다.
-  (function () {
-    var minor = document.getElementById("id_is_minor");
-    if (!minor) return;
-    function sync() {
-      document.querySelectorAll(".guardian-field").forEach(function (el) { el.hidden = !minor.checked; });
-    }
-    minor.addEventListener("change", sync);
-    sync();
-  })();
-</script>
+  </section>
+  <h2>직접 등록</h2>
+{% endif %}
+{% include "students/_student_form.html" %}
 {% endblock %}

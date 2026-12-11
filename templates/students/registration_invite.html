@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}QR로 수강생 등록{% endblock %}
+{% block back %}<a class="back-link" href="{% url 'students:create' %}">{% include "ui/icon.html" with name="chevron-left" size="sm" %}수강생 추가</a>{% endblock %}
+{% block page_title %}QR로 수강생 등록{% endblock %}
+{% block content %}
+<section class="card form-card" aria-labelledby="registration-status">
+  {% if qr_svg %}
+  <h2 id="registration-status">스캔 대기</h2>
+  <p>수강생에게 QR을 보여 주세요. {{ invite.expires_at|date:"H:i" }}까지 유효해요.</p>
+  <div class="qr-box">
+    <div class="qr-img">{{ qr_svg|safe }}</div>
+    <div class="qr-text">
+      <p><a href="{{ join_url }}">수강생 초대 링크</a></p>
+      <p>수강생이 연결을 요청하면 이 화면을 새로고침하세요.</p>
+      <div><a class="btn btn-secondary" href="{% url 'students:registration_invite' invite.pk %}">새로고침</a></div>
+    </div>
+  </div>
+  {% elif form %}
+  <h2 id="registration-status">요청 계정</h2>
+  <p>{{ invite.requested_by.name }} ({{ invite.requested_by.email }})</p>
+  <p>요청 계정을 확인한 뒤 수강생 정보를 입력하세요.</p>
+  {% else %}
+  <h2 id="registration-status">사용할 수 없는 초대</h2>
+  <p>초대가 만료되었거나 취소됐어요. 수강생 추가 화면에서 새 QR을 발급할 수 있어요.</p>
+  {% endif %}
+  {% if qr_svg or form %}
+  <form method="post" action="{% url 'students:registration_cancel' invite.pk %}" class="form-actions">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-ghost">{% if form %}요청 거절{% else %}초대 취소{% endif %}</button>
+  </form>
+  {% endif %}
+</section>
+{% if form %}
+  {% url 'students:create' as cancel_url %}
+  {% include "students/_student_form.html" with submit_label="등록 및 연결" %}
+{% endif %}
+{% endblock %}

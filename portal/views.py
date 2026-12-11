@@ -160,7 +160,9 @@ def join(request, token):
     로그인 전이면 로그인·가입으로 보내고(돌아올 주소 유지), 로그인하면 '연결 요청'을 누를 수 있다.
     요청만으로는 아무것도 볼 수 없고, 강사가 계정을 확인해 승인해야 '내 수업'이 열린다.
     """
-    invite = StudentInvite.objects.select_related("student__teacher", "requested_by").filter(token=token).first()
+    invite = (
+        StudentInvite.objects.select_related("student__teacher", "registration_teacher").filter(token=token).first()
+    )
     user = request.user
     if invite is None:
         return render(
@@ -169,7 +171,7 @@ def join(request, token):
             {"error": "올바르지 않은 초대입니다. 강사에게 QR을 다시 받아 주세요."},
             status=404,
         )
-    if user.is_authenticated and invite.student.account_id == user.pk:
+    if user.is_authenticated and invite.student_id and invite.student.account_id == user.pk:
         return redirect("portal:lessons")
     if request.method == "POST":
         if not user.is_authenticated:
@@ -184,7 +186,7 @@ def join(request, token):
         mine = invite.status == StudentInvite.Status.REQUESTED and invite.requested_by_id == user.pk
         context["requested"] = mine
         if not mine:
-            context["refusal"] = invites.account_refusal(user) or (
+            context["refusal"] = invites.account_refusal(user, teacher_id=invite.teacher.pk) or (
                 None if invite.is_open else "만료됐거나 이미 사용된 초대입니다. 강사에게 새 QR을 받아 주세요."
             )
     elif not invite.is_open:

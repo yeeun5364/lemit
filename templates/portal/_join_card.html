@@ -4,7 +4,11 @@
   {% if error %}
   <p>{{ error }}</p>
   {% else %}
-  <p><strong>{{ invite.student.teacher.name }}</strong> 강사의 수강생 <strong>{{ invite.student.name }}</strong> 기록에 내 계정을 연결해요. 연결되면 내 수업 일정과 강사 메시지를 볼 수 있어요.</p>
+  {% if invite.registration_teacher_id %}
+  <p><strong>{{ invite.teacher.name }}</strong> 강사에게 수강생 등록을 요청해요. 강사가 등록을 완료하면 내 수업 일정과 강사 메시지를 볼 수 있어요.</p>
+  {% else %}
+  <p><strong>{{ invite.teacher.name }}</strong> 강사의 수강생 <strong>{{ invite.student.name }}</strong> 기록에 내 계정을 연결해요. 연결되면 내 수업 일정과 강사 메시지를 볼 수 있어요.</p>
+  {% endif %}
   {% if requested %}
   <p class="notice">{% include "ui/icon.html" with name="info" size="sm" %}<span>연결을 요청했어요. 강사가 계정을 확인하고 승인하면 '내 수업'이 열려요. 승인 후 이 화면을 새로고침하거나 다시 로그인하세요.</span></p>
   <a class="btn btn-secondary btn-block" href="{{ next }}">새로고침</a>
